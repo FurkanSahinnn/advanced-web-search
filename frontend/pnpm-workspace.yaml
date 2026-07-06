@@ -1,5 +1,8 @@
+# esbuild ships a build/postinstall script that vite needs. Approve it so pnpm
+# never blocks install/build (ERR_PNPM_IGNORED_BUILDS) or requires a manual
+# `pnpm approve-builds`. `allowBuilds` is pnpm 11.5+'s key (it also gates
+# `pnpm run`); `onlyBuiltDependencies` covers pnpm 10.16-11.4.
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true
 onlyBuiltDependencies:
   - esbuild
-verifyDepsBeforeRun: false

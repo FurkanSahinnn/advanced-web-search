@@ -139,10 +139,15 @@ if (-not (Test-Path "backend\advanced_web_search\web\index.html")) {
     if ($hasPnpm) {
         Write-Host "==> Building the frontend SPA (pnpm)" -ForegroundColor Cyan
         Push-Location "frontend"
+        # Non-fatal: a frontend build hiccup must NOT abort setup before .awsearch_env
+        # is recorded. The API runs fine without the SPA; build the UI later.
         try {
             if (Have-Command "corepack") { corepack enable }
             pnpm install
             pnpm build
+        }
+        catch {
+            Write-Warning "frontend build failed - the API will still run without the UI. Build later with: pnpm --dir frontend install; pnpm --dir frontend build"
         }
         finally { Pop-Location }
     }
