@@ -153,6 +153,67 @@ async def fetch_json(
     return None
 
 
+async def fetch_json_meta(
+    url: str,
+    *,
+    params: Optional[dict] = None,
+    headers: Optional[dict] = None,
+    cache_ttl: int = 0,
+    retries: int = 2,
+) -> tuple[Optional[Any], int, dict]:
+    """GET JSON, returning ``(data, status_code, response_headers)``.
+
+    Like :func:`fetch_json` but surfaces the status + (lower-cased) response
+    headers that rate-limit-aware callers (the GitHub client) need — plain
+    ``fetch_json`` discards them. Still goes through the shared client + global
+    semaphore + on-disk cache. A cache hit returns ``(data, 200, {})`` (no live
+    headers, since no request was made — the caller treats missing rate-limit
+    headers as "unknown, proceed"). Retries only on 429/5xx (transient); a hard
+    4xx (e.g. 403 rate-limit exhausted, 404) returns immediately with the status
+    + headers so the caller can inspect ``X-RateLimit-*``. Never raises: returns
+    ``(None, status_or_0, headers_or_{})`` on failure.
+    """
+    cache_key = "meta:" + url + "?" + json.dumps(params or {}, sort_keys=True)
+    cf = _cache_file(cache_key)
+    if cache_ttl > 0 and cf.exists() and (time.time() - cf.stat().st_mtime) < cache_ttl:
+        try:
+            return json.loads(cf.read_text(encoding="utf-8")), 200, {}
+        except Exception:
+            pass
+
+    client = await get_client()
+    delay = 1.0
+    status = 0
+    hdrs: dict = {}
+    for attempt in range(retries):
+        try:
+            async with _sem:
+                resp = await client.get(url, params=params, headers=headers)
+            status = resp.status_code
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            if status == 429 or status >= 500:
+                if attempt == retries - 1:
+                    return None, status, hdrs
+                await asyncio.sleep(delay)
+                delay *= 2
+                continue
+            if status >= 400:
+                # Hard client error (403 exhausted / 404 / 422) — don't retry.
+                return None, status, hdrs
+            data = resp.json()
+            try:
+                cf.write_text(json.dumps(data), encoding="utf-8")
+            except Exception:
+                pass
+            return data, status, hdrs
+        except Exception:
+            if attempt == retries - 1:
+                return None, status, hdrs
+            await asyncio.sleep(delay)
+            delay *= 2
+    return None, status, hdrs
+
+
 async def fetch_text(
     url: str,
     *,

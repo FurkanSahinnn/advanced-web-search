@@ -250,6 +250,105 @@ class AskAnswerOut(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
+# GitHub repo discovery
+# --------------------------------------------------------------------------- #
+
+class RepoSearchCreate(BaseModel):
+    """Create a repo search (F2 smart search) or trending run (F1)."""
+    mode: Literal["search", "trending"] = "search"
+    query: Optional[str] = None                    # NL query for F2; ignored for trending
+    ui_language: str = "tr"                        # tr | en (card output language)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    depth: Optional[str] = None                    # quick | standard | deep (repo preset)
+
+
+class RepoCardOut(BaseModel):
+    id: int
+    full_name: str
+    url: str
+    description: Optional[str] = None
+    stars: int = 0
+    forks: int = 0
+    open_issues: int = 0
+    language: Optional[str] = None
+    topics: list[str] = Field(default_factory=list)
+    license: Optional[str] = None
+    pushed_at: Optional[str] = None
+    created_at_gh: Optional[str] = None
+    momentum: Optional[float] = None
+    readme_excerpt: Optional[str] = None
+    ai_summary: Optional[str] = None
+    ai_problem: Optional[str] = None
+    ai_how: Optional[str] = None
+    ai_when: Optional[str] = None
+    ai_maturity: Optional[str] = None
+    why_relevant: Optional[str] = None
+    # Per-signal score breakdown (relevance/popularity/momentum/activity/health + final).
+    score: dict[str, Any] = Field(default_factory=dict)
+    ord: int = 0
+
+
+class RepoSearchOut(BaseModel):
+    id: int
+    mode: str = "search"
+    query: Optional[str] = None
+    intent: Optional[str] = None
+    filters: dict[str, Any] = Field(default_factory=dict)
+    ui_language: str = "tr"
+    status: str = "created"
+    error: Optional[str] = None
+    run_id: Optional[int] = None
+    # Cross-repo comparison (persisted so a reopened search still shows it).
+    comparison: Optional[dict[str, Any]] = None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    llm_calls: int = 0
+    created_at: Optional[str] = None
+
+
+class RepoSearchDetail(RepoSearchOut):
+    """A repo search plus its result cards (the GET-detail response)."""
+    cards: list[RepoCardOut] = Field(default_factory=list)
+
+
+class RepoCollectionItemOut(BaseModel):
+    id: int
+    full_name: str
+    url: Optional[str] = None
+    note: Optional[str] = None
+    added_at: Optional[str] = None
+
+
+class RepoCollectionOut(BaseModel):
+    id: int
+    name: str
+    created_at: Optional[str] = None
+    item_count: int = 0
+    items: list[RepoCollectionItemOut] = Field(default_factory=list)
+
+
+class RepoCollectionCreate(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class RepoCollectionItemCreate(BaseModel):
+    full_name: str = Field(min_length=1)
+    url: Optional[str] = None
+    note: Optional[str] = None
+
+
+class RepoAskRequest(BaseModel):
+    """A follow-up question answered ONLY from a saved repo's README."""
+    question: str = Field(min_length=2)
+    full_name: Optional[str] = None  # which card's README (defaults to the top card)
+    language: Optional[str] = None
+
+
+# RepoAskOut is structurally identical to AskAnswerOut — reuse that response DTO.
+
+
+# --------------------------------------------------------------------------- #
 # Human-in-the-loop approval
 # --------------------------------------------------------------------------- #
 
@@ -272,11 +371,17 @@ class ApprovalDecision(BaseModel):
 # --------------------------------------------------------------------------- #
 
 class ModelMap(BaseModel):
-    """Per-agent model assignment. Values are litellm model identifiers."""
+    """Per-agent model assignment. Values are litellm model identifiers.
+
+    One optional field per role in ``config.AGENT_ROLES`` (kept in sync). The
+    repo_* roles drive the GitHub repo-discovery graph.
+    """
     planner: Optional[str] = None
     moderator: Optional[str] = None
     synthesizer: Optional[str] = None
     verifier: Optional[str] = None
+    repo_planner: Optional[str] = None
+    repo_explainer: Optional[str] = None
 
 
 class LocalModelOption(BaseModel):
@@ -362,6 +467,9 @@ class SettingsOut(BaseModel):
     # provider -> default litellm model id, so the per-role picker can offer a
     # correctly-prefixed cloud option without duplicating CLOUD_DEFAULTS.
     cloud_defaults: dict[str, str] = Field(default_factory=dict)
+    # Whether a GitHub token (vault or env) is available for repo discovery — the
+    # UI nudges the user to add one when False (keyless rate limits are tight).
+    github_key_set: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -395,6 +503,9 @@ EventType = Literal[
     "source_found", "source_scored", "query", "claim", "citation_verified",
     "token", "report", "report_grounding", "report_quality", "run_cost",
     "run_finished", "error", "log",
+    # GitHub repo-discovery frames (the repo graph; run_id slot carries search_id):
+    "repo_found", "repo_scored", "repo_card", "repo_comparison",
+    "rate_limit", "repo_finished",
 ]
 
 

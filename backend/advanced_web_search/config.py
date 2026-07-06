@@ -36,8 +36,20 @@ except Exception:  # pragma: no cover - dotenv always present via pydantic-setti
     pass
 
 # Agent roles that can each be assigned their own model.
-AgentRole = Literal["planner", "moderator", "synthesizer", "verifier"]
-AGENT_ROLES: tuple[AgentRole, ...] = ("planner", "moderator", "synthesizer", "verifier")
+#   planner/moderator/synthesizer/verifier -> the research graph.
+#   repo_planner/repo_explainer            -> the GitHub repo-discovery graph
+#     (repo_planner: NL intent -> search plan; repo_explainer: per-repo card +
+#      the optional comparison). Ranking there is non-LLM, so there is NO
+#      repo_ranker. Adding a role here ripples into ModelMap (schemas.py ->
+#      types.ts) + the Settings model-map UI — keep those in sync.
+AgentRole = Literal[
+    "planner", "moderator", "synthesizer", "verifier",
+    "repo_planner", "repo_explainer",
+]
+AGENT_ROLES: tuple[AgentRole, ...] = (
+    "planner", "moderator", "synthesizer", "verifier",
+    "repo_planner", "repo_explainer",
+)
 
 # ---------------------------------------------------------------------------
 # Local model tiers, keyed by approximate available system RAM (GB).
@@ -171,6 +183,44 @@ def depth_preset(name: str | None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# GitHub repo-discovery presets. One user choice ("how thorough?") drives the
+# breadth knobs for the separate repo graph, mirroring DEPTH_PRESETS:
+#   max_candidates -> repos pulled from the Search API (before enrich)
+#   top_n          -> cards kept after ranking (the shown result set)
+#   enrich_top_k   -> repos whose README + full metadata are fetched (core-REST
+#                     spend; the readme/metadata calls are 60/hr keyless so this
+#                     is clamped hard in keyless mode by the runner)
+#   query_variants -> how many query variants the repo_planner emits (recall)
+#   comparison     -> run the cross-repo comparison node when >=2 strong results
+# ---------------------------------------------------------------------------
+REPO_PRESETS: dict[str, dict] = {
+    "quick": {
+        "max_candidates": 15, "top_n": 5, "enrich_top_k": 8,
+        "query_variants": 2, "comparison": False,
+    },
+    "standard": {
+        "max_candidates": 30, "top_n": 8, "enrich_top_k": 15,
+        "query_variants": 3, "comparison": True,
+    },
+    "deep": {
+        "max_candidates": 50, "top_n": 12, "enrich_top_k": 25,
+        "query_variants": 5, "comparison": True,
+    },
+}
+DEFAULT_REPO_PRESET = "standard"
+
+# Keyless GitHub caps (Search 10/min, core REST 60/hr): clamp the enrich fan-out
+# and candidate breadth low when no token is present so a single search can't
+# blow the hourly budget. The runner applies these when has_github is False.
+REPO_KEYLESS_CAPS: dict[str, int] = {"max_candidates": 18, "enrich_top_k": 5}
+
+
+def repo_preset(name: str | None) -> dict:
+    """Return a copy of a repo-discovery preset (falls back to the default)."""
+    return dict(REPO_PRESETS.get(name or DEFAULT_REPO_PRESET, REPO_PRESETS[DEFAULT_REPO_PRESET]))
+
+
+# ---------------------------------------------------------------------------
 # Report OUTPUT languages.
 #
 # The synthesizer renders the final report in one or MORE of these languages.
@@ -286,6 +336,15 @@ class Settings(BaseSettings):
     query_variants: int = 3              # bilingual/paraphrase query variants per sub-question
     snowball_top_k: int = 8              # # of top academic sources to snowball from
 
+    # --- github repo discovery ---
+    repo_depth: str = DEFAULT_REPO_PRESET      # quick | standard | deep
+    repo_max_candidates: int = 30              # repos pulled from Search before enrich
+    repo_top_n: int = 8                        # cards kept after ranking
+    repo_enrich_top_k: int = 15                # repos whose README + metadata are fetched
+    repo_created_within_days: int = 90         # trending "new" window
+    repo_min_stars: int = 50                   # trending minimum stars
+    trending_snapshot_ttl_h: int = 24          # throttle star-velocity snapshots
+
     # --- optional provider keys / contact (mirrors .env.example) ---
     contact_email: str | None = None
     searxng_url: str | None = None
@@ -349,6 +408,13 @@ class Settings(BaseSettings):
     @property
     def has_semantic_scholar_key(self) -> bool:
         return bool(os.getenv("SEMANTIC_SCHOLAR_API_KEY"))
+
+    @property
+    def has_github(self) -> bool:
+        # Env-only check (the vault can't be imported here without a cycle). The
+        # GitHub client resolves the real precedence vault > env at call time;
+        # this property is the cheap "is a token in the environment?" signal.
+        return bool(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN"))
 
 
 @lru_cache(maxsize=1)

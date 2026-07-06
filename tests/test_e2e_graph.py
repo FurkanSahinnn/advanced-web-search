@@ -7,9 +7,7 @@ scoring, retrieval, SSE event stream and export are exercised.
 
 from __future__ import annotations
 
-import asyncio
 
-import pytest
 
 from advanced_web_search.db import repositories
 

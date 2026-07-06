@@ -12,7 +12,7 @@ via replace_subtopics so all ids are fresh.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+from typing import Any
 
 from langgraph.types import interrupt
 

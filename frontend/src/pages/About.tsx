@@ -113,6 +113,29 @@ ${AGENT_CLASSDEFS}`
   F --> E(["Cited Report"])
 ${AGENT_CLASSDEFS}`;
 
+const repoFlow = (lang: Lang) =>
+  lang === "tr"
+    ? `flowchart TD
+  Q(["Doğal dil / Yükselenler"]) --> P["🧭 Repo Planner — niyet + sorgu varyantları (F1: deterministik)"]
+  P --> D["🔎 Discovery — GitHub arama fan-out, dedup, fork/arşiv ele"]
+  D --> EN["✨ Enrich — README + meta + ivme (yıldız hızı)"]
+  EN --> RK["📊 Ranker — çapraz-kodlayıcı ilgi + repo kalite sinyalleri (LLM'siz)"]
+  RK --> EX["📝 Explainer — repo kartı: ne / sorun / nasıl / ne zaman / neden ilgili"]
+  EX --> C["🔀 Comparator — ≥2 sonuç için karşılaştırma + öneri"]
+  C --> F["✅ Finalizer — kaydeder + SSE bitirir"]
+  F --> E(["Repo kartları (kayıtlı)"])
+${AGENT_CLASSDEFS}`
+    : `flowchart TD
+  Q(["Natural language / Trending"]) --> P["🧭 Repo Planner — intent + query variants (F1: deterministic)"]
+  P --> D["🔎 Discovery — GitHub search fan-out, dedup, drop forks/archived"]
+  D --> EN["✨ Enrich — README + metadata + momentum (star velocity)"]
+  EN --> RK["📊 Ranker — cross-encoder relevance + repo quality signals (no LLM)"]
+  RK --> EX["📝 Explainer — repo card: what / problem / how / when / why relevant"]
+  EX --> C["🔀 Comparator — comparison + recommendation for ≥2 results"]
+  C --> F["✅ Finalizer — persists + ends SSE"]
+  F --> E(["Repo cards (saved)"])
+${AGENT_CLASSDEFS}`;
+
 const retrieval = (lang: Lang) =>
   lang === "tr"
     ? `flowchart TD
@@ -407,6 +430,7 @@ function ScoringLegend({ t }: { t: (k: string) => string }) {
 type TabId =
   | "overview"
   | "agents"
+  | "repos"
   | "retrieval"
   | "scoring"
   | "architecture"
@@ -416,6 +440,7 @@ type TabId =
 const TABS: { id: TabId; labelKey: string }[] = [
   { id: "overview", labelKey: "about.tab.overview" },
   { id: "agents", labelKey: "about.tab.agents" },
+  { id: "repos", labelKey: "about.tab.repos" },
   { id: "retrieval", labelKey: "about.tab.retrieval" },
   { id: "scoring", labelKey: "about.tab.scoring" },
   { id: "architecture", labelKey: "about.tab.architecture" },
@@ -495,6 +520,15 @@ export function About() {
             caption={t("about.agents.caption")}
             chart={agents(lang)}
             extra={<AgentLegend lang={lang} />}
+          />
+        </TabsContent>
+
+        <TabsContent value="repos">
+          <DiagramCard
+            id="repos"
+            title={t("about.repos.title")}
+            caption={t("about.repos.caption")}
+            chart={repoFlow(lang)}
           />
         </TabsContent>
 

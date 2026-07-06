@@ -24,12 +24,15 @@ import { Spinner } from "../components/ui/spinner";
 import { Tooltip } from "../components/ui/tooltip";
 import { ScoreWeights } from "../components/ScoreWeights";
 import { ModelProviders } from "../components/ModelProviders";
+import { GithubTokenCard } from "../components/GithubTokenCard";
 
 const ROLES: (keyof ModelMap)[] = [
   "planner",
   "moderator",
   "synthesizer",
   "verifier",
+  "repo_planner",
+  "repo_explainer",
 ];
 
 const CUSTOM = "__custom__";
@@ -57,6 +60,8 @@ export function Settings() {
     moderator: null,
     synthesizer: null,
     verifier: null,
+    repo_planner: null,
+    repo_explainer: null,
   });
   const [weights, setWeights] = useState<Weights>({
     relevance: 0.4,
@@ -207,6 +212,9 @@ export function Settings() {
         {/* AI models & providers: encrypted vault, cloud keys + verify,
             local Ollama, self-hosted OpenAI-compatible server. */}
         <ModelProviders settings={settings} t={t} onChanged={reload} />
+
+        {/* GitHub token for repo discovery (vault-stored, optional). */}
+        <GithubTokenCard settings={settings} t={t} onChanged={reload} />
 
         {/* Per-role model assignment (saved with the main Save button). */}
         <Card className="md:col-span-2">

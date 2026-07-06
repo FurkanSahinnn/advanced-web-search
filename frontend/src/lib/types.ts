@@ -196,6 +196,8 @@ export interface ModelMap {
   moderator: string | null;
   synthesizer: string | null;
   verifier: string | null;
+  repo_planner: string | null;
+  repo_explainer: string | null;
 }
 
 export interface LocalModelOption {
@@ -294,6 +296,8 @@ export interface SettingsOut {
   ollama_base_url: string;
   local_model: string | null;
   cloud_defaults: Record<string, string>;
+  // Whether a GitHub token (vault or env) is available for repo discovery.
+  github_key_set: boolean;
 }
 
 export interface TestLLMResult {
@@ -393,7 +397,23 @@ export type EventType =
   | "run_cost"
   | "run_finished"
   | "error"
-  | "log";
+  | "log"
+  // GitHub repo-discovery frames (run_id slot carries search_id):
+  | "repo_found"
+  | "repo_scored"
+  | "repo_card"
+  | "repo_comparison"
+  | "rate_limit"
+  | "repo_finished";
+
+export type RepoNodeName =
+  | "planner"
+  | "discovery"
+  | "enrich"
+  | "ranker"
+  | "explainer"
+  | "comparator"
+  | "finalizer";
 
 export type NodeName =
   | "planner"
@@ -435,4 +455,101 @@ export interface CreateProjectResponse {
 export interface HealthResponse {
   status: string;
   version: string;
+}
+
+// ----- GitHub repo discovery -----
+
+export type RepoMode = "search" | "trending";
+
+export interface RepoCardOut {
+  id: number;
+  full_name: string;
+  url: string;
+  description: string | null;
+  stars: number;
+  forks: number;
+  open_issues: number;
+  language: string | null;
+  topics: string[];
+  license: string | null;
+  pushed_at: string | null;
+  created_at_gh: string | null;
+  momentum: number | null;
+  readme_excerpt: string | null;
+  ai_summary: string | null;
+  ai_problem: string | null;
+  ai_how: string | null;
+  ai_when: string | null;
+  ai_maturity: string | null;
+  why_relevant: string | null;
+  // Per-signal score breakdown (relevance/popularity/momentum/activity/health + final).
+  score: Record<string, any>;
+  ord: number;
+}
+
+export interface RepoComparison {
+  summary?: string;
+  recommendation?: string;
+  best?: string | null;
+}
+
+export interface RepoSearchOut {
+  id: number;
+  mode: RepoMode;
+  query: string | null;
+  intent: string | null;
+  filters: Record<string, any>;
+  ui_language: string;
+  status: string;
+  error: string | null;
+  run_id: number | null;
+  comparison: RepoComparison | null;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  llm_calls: number;
+  created_at: string | null;
+}
+
+export interface RepoSearchDetail extends RepoSearchOut {
+  cards: RepoCardOut[];
+}
+
+export interface RepoFilters {
+  language?: string;
+  min_stars?: number;
+  license?: string;
+  pushed_after?: string;
+  created_after?: string;
+  topics?: string[];
+  hide_forks?: boolean;
+  hide_archived?: boolean;
+}
+
+export interface RepoSearchCreate {
+  mode: RepoMode;
+  query?: string | null;
+  ui_language: string;
+  filters?: RepoFilters;
+  depth?: string;
+}
+
+export interface CreateRepoSearchResponse {
+  search: RepoSearchOut;
+}
+
+export interface RepoCollectionItemOut {
+  id: number;
+  full_name: string;
+  url: string | null;
+  note: string | null;
+  added_at: string | null;
+}
+
+export interface RepoCollectionOut {
+  id: number;
+  name: string;
+  created_at: string | null;
+  item_count: number;
+  items: RepoCollectionItemOut[];
 }

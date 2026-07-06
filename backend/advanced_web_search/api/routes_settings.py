@@ -155,6 +155,7 @@ def _runtime_cfg() -> dict:
         "active_llm": vault.current_active_llm(),
         "custom_endpoint": vault.current_custom_endpoint(),
         "custom_key_set": vault.has_custom_key(),
+        "github_key_set": vault.has_github_key(),
         "ollama_base_url": vault.current_ollama_base_url(),
         "local_model": vault.current_local_model(),
     }
@@ -269,6 +270,7 @@ async def _settings_payload() -> SettingsOut:
         ollama_base_url=cfg["ollama_base_url"],
         local_model=cfg["local_model"],
         cloud_defaults=dict(CLOUD_DEFAULTS),
+        github_key_set=cfg["github_key_set"],
     )
 
 
@@ -352,8 +354,12 @@ class VaultResetBody(BaseModel):
     confirm: bool = False
 
 
-# Only these names may be used as vault secret keys (cloud providers + custom).
-_ALLOWED_KEY_NAMES = set(vault.CLOUD_ENV) | {"custom"}
+# Only these names may be used as vault secret keys (cloud providers + custom +
+# the GitHub token for repo discovery). "github" is NOT an LLM provider, so it
+# skips live LLM validation below (like "custom").
+_ALLOWED_KEY_NAMES = set(vault.CLOUD_ENV) | {"custom", "github"}
+# Non-LLM secret names that must not go through cloud-key validation.
+_NON_LLM_KEY_NAMES = {"custom", "github"}
 
 
 class ProviderKeyBody(BaseModel):
@@ -421,7 +427,7 @@ async def set_provider_key_endpoint(body: ProviderKeyBody) -> dict:
     if provider not in _ALLOWED_KEY_NAMES:
         return {"ok": False, "stored": False, "validation": None, "error": "unknown provider"}
     validation = None
-    if body.verify and provider != "custom":
+    if body.verify and provider not in _NON_LLM_KEY_NAMES:
         validation = await llm_provider.validate_key(provider, key)
         if not validation.get("ok"):
             return {
