@@ -149,7 +149,13 @@ echo "==> Installing backend (pip install -e .)"
 if [ ! -f "backend/advanced_web_search/web/index.html" ]; then
     if have pnpm; then
         echo "==> Building the frontend SPA (pnpm)"
-        (cd frontend && { have corepack && corepack enable || true; } && pnpm install && pnpm build)
+        # Non-fatal: a frontend build hiccup must NOT abort setup before we record
+        # .awsearch_env (set -e would otherwise leave ./start.sh with no env). The
+        # API runs fine without the SPA; the UI can be built later.
+        if ! (cd frontend && { have corepack && corepack enable || true; } && pnpm install && pnpm build); then
+            echo "WARNING: frontend build failed — the API will still run without the UI."
+            echo "         Build it later with: pnpm --dir frontend install && pnpm --dir frontend build"
+        fi
     else
         echo "WARNING: pnpm not found — UI will not be built. Install Node 18+ and pnpm, then:"
         echo "         pnpm --dir frontend install && pnpm --dir frontend build"
