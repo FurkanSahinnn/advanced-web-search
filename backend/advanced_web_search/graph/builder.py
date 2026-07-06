@@ -14,7 +14,6 @@ interrupt. The compiled graph is cached as a module singleton.
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
 
 from langgraph.graph import END, START, StateGraph
 

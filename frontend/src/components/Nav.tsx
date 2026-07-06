@@ -3,6 +3,7 @@ import {
   Settings as SettingsIcon,
   Languages,
   BookOpen,
+  Github,
 } from "lucide-react";
 import { useLang } from "../lib/i18n";
 import { cn } from "../lib/cn";
@@ -39,6 +40,20 @@ export function Nav() {
             }
           >
             {t("nav.home")}
+          </NavLink>
+          <NavLink
+            to="/repos"
+            className={({ isActive }) =>
+              cn(
+                "flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors",
+                isActive
+                  ? "bg-[var(--color-surface-2)] text-[var(--color-fg)]"
+                  : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+              )
+            }
+          >
+            <Github size={14} />
+            {t("nav.repos")}
           </NavLink>
           <NavLink
             to="/settings"

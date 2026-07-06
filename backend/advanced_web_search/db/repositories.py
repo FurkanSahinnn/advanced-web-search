@@ -528,6 +528,301 @@ def get_run_asks(run_id: int) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
+# GitHub repo discovery — searches + cards
+# --------------------------------------------------------------------------- #
+
+def create_repo_search(*, mode: str = "search", query: Optional[str] = None,
+                       intent: Optional[str] = None, filters: Optional[dict] = None,
+                       ui_language: str = "tr") -> int:
+    filters_json = json.dumps(filters, ensure_ascii=False) if filters is not None else None
+
+    def _do(c: sqlite3.Connection) -> int:
+        cur = c.execute(
+            """INSERT INTO repo_searches(mode, query, intent, filters, ui_language, status)
+               VALUES(?,?,?,?,?, 'created')""",
+            (mode, query, intent, filters_json, ui_language),
+        )
+        return int(cur.lastrowid)
+
+    return run_in_tx(_do)
+
+
+def get_repo_search(search_id: int, with_cards: bool = True) -> Optional[dict]:
+    """A repo search row; with its cards nested under ``cards`` (ordered)."""
+    search = _row(get_conn().execute(
+        "SELECT * FROM repo_searches WHERE id=?", (search_id,)
+    ).fetchone())
+    if search is None:
+        return None
+    if with_cards:
+        search["cards"] = _rows(get_conn().execute(
+            "SELECT * FROM repo_cards WHERE search_id=? ORDER BY ord, id", (search_id,)
+        ).fetchall())
+    return search
+
+
+def list_repo_searches(limit: int = 100) -> list[dict]:
+    return _rows(get_conn().execute(
+        "SELECT * FROM repo_searches ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
+    ).fetchall())
+
+
+def set_repo_search_status(search_id: int, status: str, error: Optional[str] = None) -> None:
+    with tx() as c:
+        c.execute(
+            "UPDATE repo_searches SET status=?, error=COALESCE(?, error) WHERE id=?",
+            (status, error, search_id),
+        )
+
+
+def update_repo_search(search_id: int, *, intent: Optional[str] = None,
+                       comparison: Optional[dict] = None, run_id: Optional[int] = None,
+                       filters: Optional[dict] = None) -> None:
+    """Patch planner/comparator/ask outputs onto a search (COALESCE keeps existing)."""
+    comp_json = json.dumps(comparison, ensure_ascii=False) if comparison is not None else None
+    filt_json = json.dumps(filters, ensure_ascii=False) if filters is not None else None
+    with tx() as c:
+        c.execute(
+            """UPDATE repo_searches SET
+                 intent=COALESCE(?, intent),
+                 comparison=COALESCE(?, comparison),
+                 run_id=COALESCE(?, run_id),
+                 filters=COALESCE(?, filters)
+               WHERE id=?""",
+            (intent, comp_json, run_id, filt_json, search_id),
+        )
+
+
+def add_repo_search_cost(search_id: int, cost: dict) -> None:
+    """Accumulate one stream pass's LLM token/cost totals onto the search."""
+    if not isinstance(cost, dict):
+        return
+    ti = int(cost.get("prompt_tokens", 0) or 0)
+    to = int(cost.get("completion_tokens", 0) or 0)
+    usd = float(cost.get("cost_usd", 0.0) or 0.0)
+    calls = int(cost.get("calls", 0) or 0)
+    with tx() as c:
+        c.execute(
+            "UPDATE repo_searches SET tokens_in=COALESCE(tokens_in,0)+?, "
+            "tokens_out=COALESCE(tokens_out,0)+?, cost_usd=COALESCE(cost_usd,0)+?, "
+            "llm_calls=COALESCE(llm_calls,0)+? WHERE id=?",
+            (ti, to, usd, calls, search_id),
+        )
+
+
+def reset_repo_search_cost(search_id: int) -> None:
+    """Zero a search's cost columns before a (re)run.
+
+    Unlike a HITL research run, a repo search is single-pass: a reconnect that
+    re-runs the loopless graph from START must NOT double-count the prior pass's
+    tokens/cost, so the runner resets to 0 first and ``add_repo_search_cost``
+    accumulates from there.
+    """
+    with tx() as c:
+        c.execute(
+            "UPDATE repo_searches SET tokens_in=0, tokens_out=0, cost_usd=0, llm_calls=0 WHERE id=?",
+            (search_id,),
+        )
+
+
+def delete_repo_search(search_id: int) -> None:
+    """Delete a search + its cards, and the Q&A project/run/sources/chunks that
+    ``ask this repo`` lazily created (they live in the research tables, keyed only
+    by the search's nullable ``run_id`` with no cascade). Best-effort per step so a
+    stray missing row never blocks the delete."""
+    row = _row(get_conn().execute(
+        "SELECT run_id FROM repo_searches WHERE id=?", (search_id,)
+    ).fetchone())
+    run_id = (row or {}).get("run_id")
+    if run_id:
+        rr = _row(get_conn().execute(
+            "SELECT project_id FROM runs WHERE id=?", (run_id,)
+        ).fetchone())
+        project_id = (rr or {}).get("project_id")
+        if project_id:
+            # Cascades runs -> sources -> chunks (FK ON DELETE CASCADE).
+            with tx() as c:
+                c.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    with tx() as c:
+        c.execute("DELETE FROM app_settings WHERE key=?", (f"repo_ask_indexed:{search_id}",))
+        c.execute("DELETE FROM repo_searches WHERE id=?", (search_id,))  # cards cascade
+
+
+def delete_repo_cards(search_id: int) -> None:
+    """Clear a search's cards before a (re)insert pass (delete-before-reinsert)."""
+    with tx() as c:
+        c.execute("DELETE FROM repo_cards WHERE search_id=?", (search_id,))
+
+
+def _insert_repo_cards(c: sqlite3.Connection, search_id: int, cards: list[dict]) -> list[int]:
+    ids: list[int] = []
+    for i, card in enumerate(cards):
+        topics = json.dumps(card.get("topics") or [], ensure_ascii=False)
+        score = json.dumps(card.get("score") or {}, ensure_ascii=False)
+        raw = json.dumps(card.get("raw") or {}, ensure_ascii=False)[:200_000]
+        cur = c.execute(
+            """INSERT INTO repo_cards(
+                   search_id, full_name, url, description, stars, forks, open_issues,
+                   language, topics, license, pushed_at, created_at_gh, momentum,
+                   readme_excerpt, ai_summary, ai_problem, ai_how, ai_when, ai_maturity,
+                   why_relevant, score, raw, ord)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (search_id, card.get("full_name") or "", card.get("url") or "",
+             card.get("description"), int(card.get("stars", 0) or 0),
+             int(card.get("forks", 0) or 0), int(card.get("open_issues", 0) or 0),
+             card.get("language"), topics, card.get("license"),
+             card.get("pushed_at"), card.get("created_at_gh"), card.get("momentum"),
+             card.get("readme_excerpt"), card.get("ai_summary"), card.get("ai_problem"),
+             card.get("ai_how"), card.get("ai_when"), card.get("ai_maturity"),
+             card.get("why_relevant"), score, raw, int(card.get("ord", i) or 0)),
+        )
+        ids.append(int(cur.lastrowid))
+    return ids
+
+
+def add_repo_cards(search_id: int, cards: list[dict]) -> list[int]:
+    """Bulk-insert the explained/ranked repo cards for a search. Returns new ids."""
+    return run_in_tx(lambda c: _insert_repo_cards(c, search_id, cards))
+
+
+def replace_repo_cards(search_id: int, cards: list[dict]) -> list[int]:
+    """Atomically clear + re-insert a search's cards in ONE transaction.
+
+    Delete-before-reinsert as a single tx closes the interleave window where a
+    concurrent (or re-run) pass could duplicate cards or wipe freshly-written
+    ones — the explainer uses this instead of separate delete + add calls.
+    """
+    def _do(c: sqlite3.Connection) -> list[int]:
+        c.execute("DELETE FROM repo_cards WHERE search_id=?", (search_id,))
+        return _insert_repo_cards(c, search_id, cards)
+
+    return run_in_tx(_do)
+
+
+# --------------------------------------------------------------------------- #
+# Repo star snapshots (Tier-2 momentum / star-velocity)
+# --------------------------------------------------------------------------- #
+
+def add_star_snapshot(full_name: str, stars: int, forks: int = 0) -> int:
+    def _do(c: sqlite3.Connection) -> int:
+        cur = c.execute(
+            "INSERT INTO repo_star_snapshots(full_name, stars, forks) VALUES(?,?,?)",
+            (full_name, int(stars or 0), int(forks or 0)),
+        )
+        return int(cur.lastrowid)
+
+    return run_in_tx(_do)
+
+
+def latest_snapshot(full_name: str) -> Optional[dict]:
+    return _row(get_conn().execute(
+        "SELECT * FROM repo_star_snapshots WHERE full_name=? ORDER BY captured_at DESC, id DESC LIMIT 1",
+        (full_name,),
+    ).fetchone())
+
+
+def snapshots_since(full_name: str, iso_cutoff: str) -> list[dict]:
+    """All snapshots for a repo captured at/after ``iso_cutoff`` (oldest first)."""
+    return _rows(get_conn().execute(
+        "SELECT * FROM repo_star_snapshots WHERE full_name=? AND captured_at >= ? "
+        "ORDER BY captured_at ASC, id ASC",
+        (full_name, iso_cutoff),
+    ).fetchall())
+
+
+# --------------------------------------------------------------------------- #
+# Repo collections (MVP extra)
+# --------------------------------------------------------------------------- #
+
+def create_collection(name: str) -> int:
+    with tx() as c:
+        cur = c.execute("INSERT INTO repo_collections(name) VALUES(?)", (name,))
+        return int(cur.lastrowid)
+
+
+def list_collections() -> list[dict]:
+    """Collections newest-first, each with an ``item_count`` aggregate."""
+    return _rows(get_conn().execute(
+        """SELECT col.*, COUNT(it.id) AS item_count
+             FROM repo_collections col
+             LEFT JOIN repo_collection_items it ON it.collection_id = col.id
+            GROUP BY col.id
+            ORDER BY col.created_at DESC, col.id DESC"""
+    ).fetchall())
+
+
+def get_collection(collection_id: int) -> Optional[dict]:
+    coll = _row(get_conn().execute(
+        "SELECT * FROM repo_collections WHERE id=?", (collection_id,)
+    ).fetchone())
+    if coll is None:
+        return None
+    coll["items"] = _rows(get_conn().execute(
+        "SELECT * FROM repo_collection_items WHERE collection_id=? ORDER BY added_at, id",
+        (collection_id,),
+    ).fetchall())
+    return coll
+
+
+def rename_collection(collection_id: int, name: str) -> None:
+    with tx() as c:
+        c.execute("UPDATE repo_collections SET name=? WHERE id=?", (name, collection_id))
+
+
+def delete_collection(collection_id: int) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM repo_collections WHERE id=?", (collection_id,))  # items cascade
+
+
+def add_collection_item(collection_id: int, full_name: str,
+                        url: Optional[str] = None, note: Optional[str] = None) -> int:
+    def _do(c: sqlite3.Connection) -> int:
+        cur = c.execute(
+            "INSERT INTO repo_collection_items(collection_id, full_name, url, note) VALUES(?,?,?,?)",
+            (collection_id, full_name, url, note),
+        )
+        return int(cur.lastrowid)
+
+    return run_in_tx(_do)
+
+
+def delete_collection_item(item_id: int) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM repo_collection_items WHERE id=?", (item_id,))
+
+
+# --------------------------------------------------------------------------- #
+# Ask-this-repo history (per search + repo)
+# --------------------------------------------------------------------------- #
+
+def add_repo_ask(search_id: int, full_name: str, question: str, answer: str,
+                 ref_ids: Optional[list[int]] = None, grounded: bool = True) -> int:
+    refs_json = json.dumps(ref_ids, ensure_ascii=False) if ref_ids is not None else None
+
+    def _do(c: sqlite3.Connection) -> int:
+        cur = c.execute(
+            "INSERT INTO repo_asks(search_id, full_name, question, answer, ref_ids, grounded) "
+            "VALUES(?,?,?,?,?,?)",
+            (search_id, full_name, question, answer, refs_json, 1 if grounded else 0),
+        )
+        return int(cur.lastrowid)
+
+    return run_in_tx(_do)
+
+
+def get_repo_asks(search_id: int, full_name: Optional[str] = None) -> list[dict]:
+    """Q&A history for a search, oldest-first; optionally scoped to one repo."""
+    if full_name is not None:
+        return _rows(get_conn().execute(
+            "SELECT * FROM repo_asks WHERE search_id=? AND full_name=? ORDER BY id",
+            (search_id, full_name),
+        ).fetchall())
+    return _rows(get_conn().execute(
+        "SELECT * FROM repo_asks WHERE search_id=? ORDER BY id", (search_id,)
+    ).fetchall())
+
+
+# --------------------------------------------------------------------------- #
 # App settings (key-value JSON)
 # --------------------------------------------------------------------------- #
 

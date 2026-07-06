@@ -20,6 +20,7 @@ import advanced_web_search
 from ..db import database
 from .routes_export import router as export_router
 from .routes_projects import router as projects_router
+from .routes_repo import router as repo_router
 from .routes_research import router as research_router
 from .routes_settings import router as settings_router
 from .routes_sources import router as sources_router
@@ -62,7 +63,8 @@ def create_app() -> FastAPI:
         return {"status": "ok", "version": advanced_web_search.__version__}
 
     # API routers (registered BEFORE the SPA catch-all so /api 404s normally).
-    for r in (settings_router, projects_router, research_router, sources_router, export_router):
+    for r in (settings_router, projects_router, research_router, sources_router,
+              export_router, repo_router):
         app.include_router(r, prefix="/api")
 
     # --- Serve the built SPA from the same origin ---

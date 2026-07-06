@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { streamUrl } from "./api";
+import { repoStreamUrl, streamUrl } from "./api";
 import type {
+  RepoCardOut,
+  RepoComparison,
   ReportGrounding,
   ReportOut,
   ReportQuality,
@@ -362,6 +364,206 @@ export function useRunStream(runId: number | null): RunStreamState {
     activeNode,
     error,
     cost,
+    reopen,
+  };
+}
+
+// --------------------------------------------------------------------------- //
+// Repo-discovery SSE hook (sibling of useRunStream)
+// --------------------------------------------------------------------------- //
+
+export interface RepoRateLimit {
+  message: string | null;
+  remaining: number | null;
+  reset: number | null;
+  authed: boolean;
+}
+
+export interface RepoStreamState {
+  events: ResearchEvent[];
+  status: RunStatus;
+  intent: string | null;
+  /** Fully-explained cards, keyed by full_name (arrive progressively). */
+  cards: Map<string, RepoCardOut>;
+  /** Repos surfaced during discovery, before a card is ready. */
+  found: Map<string, Partial<RepoCardOut>>;
+  comparison: RepoComparison | null;
+  rateLimit: RepoRateLimit | null;
+  activeNode: string | null;
+  cost: RunCost | null;
+  error: string | null;
+  reopen: () => void;
+}
+
+export function useRepoStream(searchId: number | null): RepoStreamState {
+  const [events, setEvents] = useState<ResearchEvent[]>([]);
+  const [status, setStatus] = useState<RunStatus>("idle");
+  const [intent, setIntent] = useState<string | null>(null);
+  const [cards, setCards] = useState<Map<string, RepoCardOut>>(new Map());
+  const [found, setFound] = useState<Map<string, Partial<RepoCardOut>>>(
+    new Map(),
+  );
+  const [comparison, setComparison] = useState<RepoComparison | null>(null);
+  const [rateLimit, setRateLimit] = useState<RepoRateLimit | null>(null);
+  const [activeNode, setActiveNode] = useState<string | null>(null);
+  const [cost, setCost] = useState<RunCost | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reopenKey, setReopenKey] = useState(0);
+
+  const esRef = useRef<EventSource | null>(null);
+  const prevIdRef = useRef<number | null>(null);
+
+  const reopen = useCallback(() => {
+    setError(null);
+    setReopenKey((k) => k + 1);
+  }, []);
+
+  const handleEvent = useCallback((ev: ResearchEvent) => {
+    setEvents((prev) => [...prev, ev]);
+    if (ev.type !== "run_finished" && ev.type !== "error") {
+      setStatus((cur) => (cur === "connecting" ? "running" : cur));
+    }
+
+    switch (ev.type) {
+      case "run_started":
+        setStatus("running");
+        break;
+      case "node_started":
+        if (ev.node) setActiveNode(ev.node);
+        break;
+      case "node_finished":
+        setActiveNode((cur) => (cur === ev.node ? null : cur));
+        break;
+      case "plan": {
+        const i = ev.data?.intent as string | undefined;
+        if (i) setIntent(i);
+        break;
+      }
+      case "repo_found": {
+        const r = ev.data?.repo as Partial<RepoCardOut> | undefined;
+        if (r?.full_name) {
+          setFound((prev) => {
+            const next = new Map(prev);
+            next.set(r.full_name!, { ...prev.get(r.full_name!), ...r });
+            return next;
+          });
+        }
+        break;
+      }
+      case "repo_card": {
+        const c = ev.data?.card as RepoCardOut | undefined;
+        if (c?.full_name) {
+          setCards((prev) => {
+            const next = new Map(prev);
+            next.set(c.full_name, { ...prev.get(c.full_name), ...c });
+            return next;
+          });
+        }
+        break;
+      }
+      case "repo_comparison": {
+        const c = ev.data?.comparison as RepoComparison | undefined;
+        if (c) setComparison(c);
+        break;
+      }
+      case "rate_limit": {
+        setRateLimit({
+          message: (ev.message as string) ?? (ev.data?.message as string) ?? null,
+          remaining: (ev.data?.remaining as number) ?? null,
+          reset: (ev.data?.reset as number) ?? null,
+          authed: Boolean(ev.data?.authed),
+        });
+        break;
+      }
+      case "run_cost": {
+        const c = ev.data?.cost as RunCost | undefined;
+        if (c) setCost(c);
+        break;
+      }
+      case "repo_finished":
+      case "run_finished": {
+        const s = (ev.data?.status as string) ?? "finished";
+        setStatus(
+          s === "error"
+            ? "error"
+            : s === "cancelled"
+              ? "cancelled"
+              : "finished",
+        );
+        setActiveNode(null);
+        break;
+      }
+      case "error": {
+        const msg = (ev.data?.message as string) ?? ev.message ?? null;
+        setError(msg);
+        setStatus("error");
+        setActiveNode(null);
+        break;
+      }
+      default:
+        break;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (searchId == null) {
+      setStatus("idle");
+      return;
+    }
+    // On a genuine search change (not a reopen() of the same search), clear the
+    // previous search's derived state so its cards/intent/comparison don't leak
+    // into the new one (the route reuses this component instance across params).
+    if (prevIdRef.current !== searchId) {
+      prevIdRef.current = searchId;
+      setEvents([]);
+      setIntent(null);
+      setCards(new Map());
+      setFound(new Map());
+      setComparison(null);
+      setRateLimit(null);
+      setCost(null);
+      setError(null);
+      setActiveNode(null);
+    }
+    setStatus("connecting");
+    const es = new EventSource(repoStreamUrl(searchId));
+    esRef.current = es;
+    es.onmessage = (e) => {
+      if (!e.data) return;
+      try {
+        handleEvent(JSON.parse(e.data) as ResearchEvent);
+      } catch {
+        /* ignore malformed frames / keep-alives */
+      }
+    };
+    es.onerror = () => {
+      setStatus((cur) =>
+        cur === "finished" ||
+        cur === "error" ||
+        cur === "cancelled" ||
+        cur === "running"
+          ? cur
+          : "connecting",
+      );
+    };
+    return () => {
+      es.close();
+      esRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchId, reopenKey, handleEvent]);
+
+  return {
+    events,
+    status,
+    intent,
+    cards,
+    found,
+    comparison,
+    rateLimit,
+    activeNode,
+    cost,
+    error,
     reopen,
   };
 }

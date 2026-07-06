@@ -171,6 +171,100 @@ CREATE TABLE IF NOT EXISTS run_asks (
 );
 CREATE INDEX IF NOT EXISTS ix_run_asks_run ON run_asks(run_id);
 
+-- =====================================================================
+-- GitHub repo discovery (a separate lightweight flow; its own tables).
+-- All plain new tables, so CREATE IF NOT EXISTS adds them to existing DBs
+-- on the next startup (safe for Watchtower/GHCR volumes). No migration code.
+-- =====================================================================
+
+-- One saved search or trending run.
+CREATE TABLE IF NOT EXISTS repo_searches (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode         TEXT    NOT NULL DEFAULT 'search',   -- 'search' | 'trending'
+    query        TEXT,                                -- NL query (F2) or NULL (F1)
+    intent       TEXT,                                -- planner-extracted job-to-be-done
+    filters      TEXT,                                -- JSON: language,min_stars,license,pushed_after,hide_forks...
+    ui_language  TEXT    NOT NULL DEFAULT 'tr',
+    status       TEXT    NOT NULL DEFAULT 'created',  -- created|running|done|error|cancelled
+    error        TEXT,
+    run_id       INTEGER,                             -- nullable; set only when 'ask this repo' indexing is used
+    comparison   TEXT,                                -- JSON: cross-repo comparison (persisted so a reopened search shows it)
+    tokens_in    INTEGER NOT NULL DEFAULT 0,
+    tokens_out   INTEGER NOT NULL DEFAULT 0,
+    cost_usd     REAL    NOT NULL DEFAULT 0,
+    llm_calls    INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- One repo card returned by a search.
+CREATE TABLE IF NOT EXISTS repo_cards (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    search_id      INTEGER NOT NULL REFERENCES repo_searches(id) ON DELETE CASCADE,
+    full_name      TEXT    NOT NULL,                  -- owner/repo
+    url            TEXT    NOT NULL,
+    description    TEXT,
+    stars          INTEGER NOT NULL DEFAULT 0,
+    forks          INTEGER NOT NULL DEFAULT 0,
+    open_issues    INTEGER NOT NULL DEFAULT 0,
+    language       TEXT,
+    topics         TEXT,                              -- JSON array
+    license        TEXT,
+    pushed_at      TEXT,
+    created_at_gh  TEXT,
+    momentum       REAL,                              -- computed star-velocity / proxy
+    readme_excerpt TEXT,
+    ai_summary     TEXT,
+    ai_problem     TEXT,
+    ai_how         TEXT,
+    ai_when        TEXT,
+    ai_maturity    TEXT,
+    why_relevant   TEXT,
+    score          TEXT,                              -- JSON: relevance/popularity/momentum/activity/health + final
+    raw            TEXT,                              -- JSON of the GitHub payload (truncated like sources.raw)
+    ord            INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_repo_cards_search ON repo_cards(search_id);
+
+-- Tier-2 momentum history: periodic star/fork snapshots per repo.
+CREATE TABLE IF NOT EXISTS repo_star_snapshots (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name    TEXT    NOT NULL,
+    stars        INTEGER NOT NULL DEFAULT 0,
+    forks        INTEGER NOT NULL DEFAULT 0,
+    captured_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_repo_snap_name ON repo_star_snapshots(full_name, captured_at);
+
+-- Saved collections of repos + their member items (MVP extra).
+CREATE TABLE IF NOT EXISTS repo_collections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS repo_collection_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id INTEGER NOT NULL REFERENCES repo_collections(id) ON DELETE CASCADE,
+    full_name     TEXT    NOT NULL,
+    url           TEXT,
+    note          TEXT,
+    added_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_repo_coll_items_coll ON repo_collection_items(collection_id);
+
+-- "Ask this repo" grounded Q&A history, per (search, repo). Persisted so a
+-- reopened search keeps its per-card question/answer history.
+CREATE TABLE IF NOT EXISTS repo_asks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    search_id   INTEGER NOT NULL REFERENCES repo_searches(id) ON DELETE CASCADE,
+    full_name   TEXT    NOT NULL,
+    question    TEXT    NOT NULL,
+    answer      TEXT    NOT NULL,
+    ref_ids     TEXT,                               -- JSON array of source ids cited
+    grounded    INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_repo_asks_search ON repo_asks(search_id, full_name);
+
 -- Key-value app settings (persisted overrides: model map, weights, toggles).
 CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,

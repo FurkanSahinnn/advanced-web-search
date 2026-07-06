@@ -2,12 +2,18 @@ import type {
   ApprovalDecision,
   AskAnswer,
   CreateProjectResponse,
+  CreateRepoSearchResponse,
   ExportFormat,
   HealthResponse,
   ProjectCreate,
   ProjectDetail,
   ProbeResult,
   ProjectOut,
+  RepoCollectionOut,
+  RepoFilters,
+  RepoSearchCreate,
+  RepoSearchDetail,
+  RepoSearchOut,
   ReportOut,
   RunOut,
   SetKeyResult,
@@ -180,10 +186,114 @@ export const api = {
     }
     return res.text();
   },
+
+  // --- GitHub repo discovery ---
+  createRepoSearch: (body: RepoSearchCreate) =>
+    request<CreateRepoSearchResponse>("/api/repo/searches", {
+      method: "POST",
+      json: body,
+    }),
+  getTrending: (opts?: {
+    language?: string;
+    min_stars?: number;
+    ui_language?: string;
+  }) => {
+    const p = new URLSearchParams();
+    if (opts?.language) p.set("language", opts.language);
+    if (opts?.min_stars != null) p.set("min_stars", String(opts.min_stars));
+    if (opts?.ui_language) p.set("ui_language", opts.ui_language);
+    const qs = p.toString();
+    return request<CreateRepoSearchResponse>(
+      `/api/repo/trending${qs ? `?${qs}` : ""}`,
+    );
+  },
+  listRepoSearches: () => request<RepoSearchOut[]>("/api/repo/searches"),
+  getRepoSearch: (id: number | string) =>
+    request<RepoSearchDetail>(`/api/repo/searches/${id}`),
+  deleteRepoSearch: (id: number | string) =>
+    request<{ ok: boolean }>(`/api/repo/searches/${id}`, { method: "DELETE" }),
+  cancelRepoSearch: (id: number | string) =>
+    request<{ ok: boolean }>(`/api/repo/searches/${id}/cancel`, {
+      method: "POST",
+    }),
+  askRepo: (
+    id: number | string,
+    question: string,
+    opts?: { full_name?: string; language?: string },
+  ) =>
+    request<AskAnswer>(`/api/repo/searches/${id}/ask`, {
+      method: "POST",
+      json: { question, ...(opts ?? {}) },
+    }),
+  getRepoAsks: (id: number | string, fullName?: string) =>
+    request<AskAnswer[]>(
+      `/api/repo/searches/${id}/asks${
+        fullName ? `?full_name=${encodeURIComponent(fullName)}` : ""
+      }`,
+    ),
+
+  // Collections
+  listRepoCollections: () =>
+    request<RepoCollectionOut[]>("/api/repo/collections"),
+  createRepoCollection: (name: string) =>
+    request<{ collection: RepoCollectionOut }>("/api/repo/collections", {
+      method: "POST",
+      json: { name },
+    }),
+  getRepoCollection: (id: number | string) =>
+    request<RepoCollectionOut>(`/api/repo/collections/${id}`),
+  deleteRepoCollection: (id: number | string) =>
+    request<{ ok: boolean }>(`/api/repo/collections/${id}`, {
+      method: "DELETE",
+    }),
+  addRepoCollectionItem: (
+    id: number | string,
+    item: { full_name: string; url?: string; note?: string },
+  ) =>
+    request<{ collection: RepoCollectionOut }>(
+      `/api/repo/collections/${id}/items`,
+      { method: "POST", json: item },
+    ),
+  deleteRepoCollectionItem: (id: number | string, itemId: number | string) =>
+    request<{ ok: boolean }>(`/api/repo/collections/${id}/items/${itemId}`, {
+      method: "DELETE",
+    }),
 };
 
 export { ApiError };
 
 export function streamUrl(runId: number | string): string {
   return `${BASE}/api/runs/${runId}/stream`;
+}
+
+export function repoStreamUrl(searchId: number | string): string {
+  return `${BASE}/api/repo/searches/${searchId}/stream`;
+}
+
+export function repoExportUrl(
+  searchId: number | string,
+  format: "markdown" | "csv" = "markdown",
+): string {
+  return `${BASE}/api/repo/searches/${searchId}/export?format=${format}`;
+}
+
+export function repoCollectionExportUrl(
+  collectionId: number | string,
+  format: "markdown" | "csv" = "markdown",
+): string {
+  return `${BASE}/api/repo/collections/${collectionId}/export?format=${format}`;
+}
+
+/** Reusable filter helper used to strip empty repo-filter fields before POST. */
+export function cleanRepoFilters(filters: RepoFilters): RepoFilters {
+  const out: RepoFilters = {};
+  if (filters.language?.trim()) out.language = filters.language.trim();
+  if (filters.min_stars != null && filters.min_stars > 0)
+    out.min_stars = filters.min_stars;
+  if (filters.license?.trim()) out.license = filters.license.trim();
+  if (filters.pushed_after?.trim()) out.pushed_after = filters.pushed_after;
+  if (filters.topics?.length) out.topics = filters.topics;
+  if (filters.hide_forks != null) out.hide_forks = filters.hide_forks;
+  if (filters.hide_archived != null) out.hide_archived = filters.hide_archived;
+  return out;
 }

@@ -65,6 +65,7 @@ _SALT_BYTES = 32           # 256-bit salt (above the 128-bit floor) for a persis
 _MIN_PASSWORD_LEN = 8      # minimum master-password length, enforced server-side
 _VERIFY_CONST = b"advanced-web-search-vault-v1"
 _CUSTOM = "custom"  # secret name for the self-hosted endpoint's API key
+_GITHUB = "github"  # secret name for the GitHub token (NOT a cloud LLM provider)
 
 # In-memory unlock state (process-lifetime; never persisted). Guarded by a lock
 # so a concurrent unlock/lock can't tear the cache.
@@ -391,6 +392,23 @@ def effective_cloud_key(provider: str) -> str | None:
 def effective_custom_key() -> str | None:
     """The self-hosted endpoint's key (vault only; never read from env)."""
     return _cache_get(_CUSTOM)
+
+
+def effective_github_token() -> str | None:
+    """The GitHub token usable right now (vault-unlocked > ``GITHUB_TOKEN`` env).
+
+    Stored under the non-cloud secret name ``github`` (kept OUT of ``CLOUD_ENV``
+    so it never enters LLM auto-routing), mirroring how ``custom`` is handled.
+    """
+    val = _cache_get(_GITHUB)
+    if val:
+        return val
+    return os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or None
+
+
+def has_github_key() -> bool:
+    """Whether a GitHub token is stored in the vault OR present in the env."""
+    return _GITHUB in secret_names() or bool(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN"))
 
 
 def available_cloud_providers() -> list[str]:

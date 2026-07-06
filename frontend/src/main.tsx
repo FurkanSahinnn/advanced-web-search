@@ -8,6 +8,10 @@ import { Home } from "./pages/Home";
 import { Research } from "./pages/Research";
 import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
+import { RepoSearch } from "./pages/RepoSearch";
+import { RepoResults } from "./pages/RepoResults";
+import { RepoTrending } from "./pages/RepoTrending";
+import { RepoCollections } from "./pages/RepoCollections";
 
 function App() {
   return (
@@ -18,6 +22,10 @@ function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/research/:projectId" element={<Research />} />
+            <Route path="/repos" element={<RepoSearch />} />
+            <Route path="/repos/trending" element={<RepoTrending />} />
+            <Route path="/repos/collections" element={<RepoCollections />} />
+            <Route path="/repos/:searchId" element={<RepoResults />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/about" element={<About />} />
             <Route path="*" element={<Navigate to="/" replace />} />
