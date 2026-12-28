@@ -52,24 +52,25 @@ export function ScopeControls({
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setExpanded(!open)}
-        className="flex min-h-9 w-full items-center gap-2 rounded-md text-left text-sm text-[var(--color-fg)]"
+        className="tap flex w-full items-center gap-1 rounded-md py-1.5 text-left text-xs font-medium text-[var(--color-muted)] hover:text-[var(--color-fg)]"
       >
         <ChevronRight
           size={14}
           aria-hidden
           className={cn(
-            "shrink-0 text-[var(--color-muted)] transition-transform",
+            "shrink-0 transition-transform",
             open && "rotate-90",
           )}
         />
         <span className="shrink-0">{t("scope.title")}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-xs text-[var(--color-muted)]">
+        <span className="min-w-0 truncate font-normal">
+          {"· "}
           {parts.join(" · ") || t("scope.everything")}
         </span>
       </button>
 
       {open && (
-        <div id={id} className="space-y-4 pb-1 pl-[22px] pt-3">
+        <div id={id} className="space-y-4 pb-1 pt-3">
           <fieldset>
             <legend className="mb-1.5 text-xs font-medium text-[var(--color-fg)]">
               {t("scope.kinds")}
@@ -79,10 +80,10 @@ export function ScopeControls({
                 <label
                   key={k}
                   className={cn(
-                    "flex min-h-9 cursor-pointer items-center justify-center rounded-[var(--radius)] border px-2.5 py-1.5 text-center text-xs font-medium transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--color-accent)]",
+                    "tap flex min-h-9 cursor-pointer items-center justify-center rounded-[var(--radius)] border px-2.5 py-1.5 text-center text-xs font-medium transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--color-accent-text)]",
                     kind === k
-                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
-                      : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-fg)]",
+                      ? "border-[var(--color-accent-text)] bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
+                      : "border-[var(--color-border-strong)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
                   )}
                 >
                   <input
@@ -244,7 +245,7 @@ function DomainList({
                 type="button"
                 aria-label={t("scope.remove", { domain: d })}
                 onClick={() => onChange(domains.filter((x) => x !== d))}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--color-muted)] hover:text-[var(--color-fg)]"
+                className="tap flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--color-muted)] hover:text-[var(--color-fg)]"
               >
                 <X size={13} aria-hidden />
               </button>

@@ -41,7 +41,7 @@ export function UseBackend({
             disabled={busy || !!disabledReason}
             onClick={() => run(() => save({ active_llm: target }))}
           >
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {t("providers.use")}
           </Button>
         )}

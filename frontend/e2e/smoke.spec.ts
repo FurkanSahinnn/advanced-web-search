@@ -106,6 +106,7 @@ test("scope and a second opinion travel with the research", async ({
   await expect(page.getByText("About 12–20 model calls")).toBeVisible();
   await page.getByRole("button", { name: "Search scope" }).click();
   await page.getByText("Academic only", { exact: true }).click();
+  await page.getByText("More options").click();
   await page.getByText("Get a second opinion").click();
   await page.getByLabel("Your research question").fill(QUESTION);
   // The click that starts the research also ends this entry.

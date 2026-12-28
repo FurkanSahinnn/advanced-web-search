@@ -129,10 +129,10 @@ export function ResizeHandle({
       onDoubleClick={onReset}
       onKeyDown={onKeyDown}
       className={cn(
-        "group relative z-10 shrink-0 touch-none bg-[var(--color-border)] transition-colors hover:bg-[var(--color-accent)] focus-visible:bg-[var(--color-accent)]",
+        "group relative z-10 shrink-0 touch-none bg-[var(--color-border)] transition-colors hover:bg-[var(--color-accent-text)] focus-visible:bg-[var(--color-accent-text)]",
         axis === "x"
-          ? "w-1 cursor-col-resize self-stretch"
-          : "h-1 cursor-row-resize w-full",
+          ? "w-px cursor-col-resize self-stretch"
+          : "h-px cursor-row-resize w-full",
         className,
       )}
       title={ariaLabel}

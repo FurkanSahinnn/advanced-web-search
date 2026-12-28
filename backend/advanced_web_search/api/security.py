@@ -184,12 +184,13 @@ def _is_api(path: str) -> bool:
 _DOCS_PATHS = ("/docs", "/redoc")
 _FRAME_ANCESTORS = "frame-ancestors 'none'"
 # 'unsafe-inline' styles: KaTeX, Mermaid, React Flow and React style attributes.
-# Remote images: reports are Markdown and may embed them.
+# No remote images: a report written from hostile pages could otherwise send text out
+# in an image address as soon as it is opened.
 _CSP = "; ".join((
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https: http:",
+    "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
     "object-src 'none'",

@@ -360,7 +360,8 @@ class Settings(BaseSettings):
     @property
     def data_path(self) -> Path:
         p = self.data_dir.expanduser().resolve()
-        p.mkdir(parents=True, exist_ok=True)
+        # Research and encrypted keys: a folder we create is not for other users.
+        p.mkdir(mode=0o700, parents=True, exist_ok=True)
         return p
 
     @property

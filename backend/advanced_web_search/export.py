@@ -795,6 +795,13 @@ table.aws-table tr:nth-child(even) td { background: #fafafa; }
 """.strip()
 
 
+# Its hash is in the page's Content-Security-Policy, see api/routes_export.py.
+PRINT_SCRIPT = (
+    "window.addEventListener('load',function(){"
+    "setTimeout(function(){window.print();},350);});"
+)
+
+
 def to_html(
     report: Optional[dict],
     sources: list[dict],
@@ -863,12 +870,7 @@ def to_html(
         + "</section>"
     ) if opinion else ""
 
-    auto_print_script = (
-        "<script>window.addEventListener('load',function(){"
-        "setTimeout(function(){window.print();},350);});</script>"
-        if auto_print
-        else ""
-    )
+    auto_print_script = f"<script>{PRINT_SCRIPT}</script>" if auto_print else ""
 
     return f"""<!doctype html>
 <html lang="{_html.escape(doc_lang, quote=True)}">

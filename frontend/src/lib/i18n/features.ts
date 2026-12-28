@@ -126,7 +126,6 @@ export const features = messages({
     "version.failed": "Güncellemeler denetlenemedi",
   },
   en: {
-
     "opinion.title": "Second opinion",
     "opinion.homeHint":
       "When the report is done, another model checks its claims against the sources again",
@@ -189,7 +188,7 @@ export const features = messages({
     "integrity.adviceMild":
       "See whether the notice affects the statements in this report.",
     "integrity.coverage":
-      "{n} of {total} papers were not checked for retractions.",
+      "Not checked for retractions: {n} of {total} papers.",
 
     "scope.title": "Search scope",
     "scope.everything": "No limits",

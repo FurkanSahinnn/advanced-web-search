@@ -28,7 +28,7 @@ def write(url: str) -> None:
     content = json.dumps({"url": url, "pid": os.getpid(), "version": __version__})
     for file in _files():
         try:
-            file.parent.mkdir(parents=True, exist_ok=True)
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             partial = file.with_name(f"{FILENAME}.{os.getpid()}")
             partial.write_text(content, encoding="utf-8")
             os.replace(partial, file)

@@ -12,7 +12,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Names, units and formats that read the same in every language.
 const SAME_EVERYWHERE = new Set(
   `Advanced Web Search GitHub Ollama OpenAI Anthropic Claude Code Codex OpenCode
-   MCP API JSON BibTeX RIS CSV Markdown HTML PDF TR EN AI LLM SSE DOI ID GB ms`.split(
+   MCP API JSON BibTeX RIS CSV Markdown HTML PDF TR EN AI LLM SSE DOI ID GB ms
+   Python MIT`.split(
     /\s+/,
   ),
 );

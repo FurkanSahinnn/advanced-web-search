@@ -22,6 +22,11 @@ export default defineConfig([
       // Our own inputs focus on purpose: the page's main field, or a field
       // that appears because the user asked for it.
       "jsx-a11y/no-autofocus": ["error", { ignoreNonDOM: true }],
+      // Panels that scroll can be focused, for scrolling with the keys.
+      "jsx-a11y/no-noninteractive-tabindex": [
+        "error",
+        { tags: [], roles: ["tabpanel", "region", "log"] },
+      ],
       // Labels wrap a control next to a title and a hint.
       "jsx-a11y/label-has-associated-control": [
         "error",
@@ -30,18 +35,13 @@ export default defineConfig([
     },
   },
   {
-    // The "save to collection" overlay is still a plain div. Remove this once
-    // it is a real dialog.
-    files: ["src/pages/RepoResults.tsx"],
-    rules: {
-      "jsx-a11y/click-events-have-key-events": "off",
-      "jsx-a11y/no-static-element-interactions": "off",
-    },
-  },
-  {
     // <dialog> handles the keyboard itself; the mouse handler is for its backdrop.
     files: ["src/components/ui/dialog.tsx"],
     rules: { "jsx-a11y/no-noninteractive-element-interactions": "off" },
+  },
+  {
+    files: ["public/**"],
+    languageOptions: { globals: globals.browser },
   },
   {
     files: ["scripts/**", "e2e/**", "*.config.{js,ts}"],

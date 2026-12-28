@@ -35,7 +35,7 @@ export function NoModelBanner({ className }: { className?: string }) {
               run(() => save({ active_llm: activeFor("cli", ready.id) }))
             }
           >
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {t("banner.useCli", { name: cliLabel(ready.id) })}
           </Button>
         ) : (

@@ -9,13 +9,25 @@ export function Spinner({
   className?: string;
   size?: number;
 }) {
-  const { t } = useLang();
   return (
     <Loader2
-      className={cn("animate-spin text-[var(--color-accent)]", className)}
+      className={cn("animate-spin shrink-0 text-[var(--color-accent-text)]", className)}
       size={size}
-      role="img"
-      aria-label={t("common.loading")}
+      aria-hidden
     />
+  );
+}
+
+/** While a page or a large part of one loads. */
+export function PageSpinner({ className }: { className?: string }) {
+  const { t } = useLang();
+  return (
+    <div
+      role="status"
+      className={cn("flex items-center justify-center py-20", className)}
+    >
+      <Spinner size={22} />
+      <span className="sr-only">{t("common.loading")}</span>
+    </div>
   );
 }

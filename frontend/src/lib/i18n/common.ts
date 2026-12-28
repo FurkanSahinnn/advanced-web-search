@@ -8,10 +8,11 @@ export const common = messages({
 
     "nav.home": "Ana Sayfa",
     "nav.settings": "Ayarlar",
-    "nav.about": "Proje Yapısı",
+    "nav.about": "Nasıl çalışır",
     "nav.repos": "Depolar",
     "nav.main": "Ana menü",
     "nav.language": "Arayüz dili",
+    "nav.skip": "İçeriğe geç",
 
     "lang.auto": "Otomatik",
     "lang.tr": "Türkçe",
@@ -42,9 +43,9 @@ export const common = messages({
     "status.completed": "Tamamlandı",
     "status.finished": "Tamamlandı",
     "status.error": "Hata",
-    "status.cancelled": "İptal",
+    "status.cancelled": "Durduruldu",
     "status.idle": "Boşta",
-    "status.created": "Oluşturuldu",
+    "status.created": "Hazır",
     "status.planning": "Planlanıyor",
     "status.connecting": "Bağlanıyor",
     "status.paused": "Duraklatıldı",
@@ -65,15 +66,71 @@ export const common = messages({
     "llmError.bad_request": "İstek kabul edilmedi",
     "llmError.server": "Sağlayıcı tarafında hata",
     "llmError.unknown": "Yanıt alınamadı",
-    "llmError.budget":
-      "Bu araştırmanın çağrı sınırına yaklaşıldı, isteğe bağlı bazı kalite adımları atlanıyor",
-    "llmError.embeddings":
-      "Yerel arama modeli yüklenemedi, kaynaklar yalnızca kelimelere göre aranıyor. Başka sözcüklerle ya da başka dilde yazılmış eşleşmeler kaçabilir",
-    "llmError.reranker":
-      "Sıralama modeli yüklenemedi, kaynaklar ortak kelimelere göre sıralanıyor. Sıralama daha az isabetli",
+    "llmError.budget": "Model çağrısı sınırı",
+    "llmError.embeddings": "Anlamsal arama modeli yüklenemedi",
+    "llmError.reranker": "Sıralama modeli yüklenemedi",
     "llmError.scope":
       "Arama kapsamı içinde az kaynak bulundu, daha geniş bir kapsam raporu sağlamlaştırır",
     "llmError.retracted": "Rapor geri çekilmiş bir yayına atıf yapıyor",
+
+    "theme.system": "Sistem",
+    "theme.light": "Açık",
+    "theme.dark": "Koyu",
+    "theme.toggle": "Tema: {current}. {next} temaya geç",
+
+    "filter.clear": "Filtreleri temizle",
+
+    "crash.title": "Bu sayfada bir şeyler ters gitti",
+    "crash.body":
+      "Araştırmalarınız kayıtlı. Sayfayı yeniden yükleyin; sorun sürerse aşağıdaki iletiyi hata bildirimine ekleyin.",
+    "crash.reload": "Sayfayı yeniden yükle",
+
+    "delete.failed": "Silinemedi",
+    "delete.undo": "Geri al",
+
+    "diagram.failed": "Diyagram çizilemedi:",
+
+    "trust.label": "Raporun güvenilirliği",
+    "trust.quality": "{percent} kalite",
+    "trust.claims": "{n}/{total} iddia destekli",
+    "trust.conflict": "1 çelişki",
+    "trust.conflicts": "{n} çelişki",
+    "trust.disagree": "kaynaklar ayrışıyor",
+    "trust.unchecked": "Atıflar kontrol edilmedi",
+    "trust.checking": "Atıflar kaynaklarıyla karşılaştırılıyor…",
+    "trust.show": "Ayrıntılar",
+    "trust.hide": "Gizle",
+    "trust.claimsTitle": "İddialar kaynaklarına uyuyor mu?",
+    "trust.claimsHint":
+      "Her iddia, atıf yaptığı kaynağın metniyle karşılaştırıldı ve en iyi sonucuyla sayıldı.",
+
+    "link.alive": "Bağlantı çalışıyor",
+    "link.dead": "Bağlantı ölü",
+    "link.unknown": "Bağlantı belirsiz",
+
+    "cite.label": "Kaynak {n}: {title}",
+    "cite.checks": "{total} iddianın {n} tanesinde",
+    "cite.showInSources": "Kaynaklarda göster",
+    "cite.openPage": "Sayfayı aç",
+
+    "why.relevance.high": "soruyla yakından ilgili",
+    "why.relevance.mid": "soruyla ilgili",
+    "why.authority": "güvenilir yayın",
+    "why.cited": "{n} atıf almış",
+    "why.recent": "güncel ({date})",
+
+    "kind.web": "Web",
+    "kind.academic": "Akademik",
+    "kind.preprint": "Ön baskı",
+
+    "evidence.meta_analysis": "Meta-analiz",
+    "evidence.systematic_review": "Sistematik derleme",
+    "evidence.rct": "Randomize kontrollü çalışma",
+    "evidence.peer_reviewed": "Hakemli yayın",
+    "evidence.preprint": "Ön baskı",
+    "evidence.dataset": "Veri kümesi",
+    "evidence.reputable_news": "Haber",
+    "evidence.blog": "Web sayfası",
   },
   en: {
     "app.title": "Advanced Web Search",
@@ -81,10 +138,11 @@ export const common = messages({
 
     "nav.home": "Home",
     "nav.settings": "Settings",
-    "nav.about": "Project Structure",
+    "nav.about": "How it works",
     "nav.repos": "Repos",
-    "nav.main": "Main menu",
+    "nav.main": "Main",
     "nav.language": "Interface language",
+    "nav.skip": "Skip to content",
 
     "lang.auto": "Auto",
     "lang.tr": "Turkish",
@@ -115,13 +173,13 @@ export const common = messages({
     "status.completed": "Completed",
     "status.finished": "Completed",
     "status.error": "Error",
-    "status.cancelled": "Cancelled",
+    "status.cancelled": "Stopped",
     "status.idle": "Idle",
-    "status.created": "Created",
+    "status.created": "Ready",
     "status.planning": "Planning",
     "status.connecting": "Connecting",
     "status.paused": "Paused",
-    "status.done": "Done",
+    "status.done": "Completed",
 
     "time.d": "d",
     "time.h": "h",
@@ -138,14 +196,70 @@ export const common = messages({
     "llmError.bad_request": "The request was rejected",
     "llmError.server": "Error on the provider's side",
     "llmError.unknown": "No answer",
-    "llmError.budget":
-      "Close to this run's call limit, so some optional quality steps are skipped",
-    "llmError.embeddings":
-      "The local search model could not be loaded, so sources are searched by words only. Matches in other wordings or languages may be missed",
-    "llmError.reranker":
-      "The ranking model could not be loaded, so sources are ranked by shared words, which is less accurate",
+    "llmError.budget": "Model call limit",
+    "llmError.embeddings": "The semantic search model could not be loaded",
+    "llmError.reranker": "The ranking model could not be loaded",
     "llmError.scope":
       "Few sources were found within the search scope, a wider one would give the report a firmer basis",
     "llmError.retracted": "The report cites a retracted paper",
+
+    "theme.system": "System",
+    "theme.light": "Light",
+    "theme.dark": "Dark",
+    "theme.toggle": "Theme: {current}. Switch to {next}",
+
+    "filter.clear": "Clear filters",
+
+    "crash.title": "Something went wrong on this page",
+    "crash.body":
+      "Your research is saved. Reload the page; if it keeps happening, add the message below to a bug report.",
+    "crash.reload": "Reload the page",
+
+    "delete.failed": "Could not delete",
+    "delete.undo": "Undo",
+
+    "diagram.failed": "The diagram could not be drawn:",
+
+    "trust.label": "How reliable the report is",
+    "trust.quality": "{percent} quality",
+    "trust.claims": "{n}/{total} claims supported",
+    "trust.conflict": "1 conflict",
+    "trust.conflicts": "{n} conflicts",
+    "trust.disagree": "sources disagree in places",
+    "trust.unchecked": "Citations were not checked",
+    "trust.checking": "Comparing the citations with their sources…",
+    "trust.show": "Details",
+    "trust.hide": "Hide",
+    "trust.claimsTitle": "Do the sources back the claims?",
+    "trust.claimsHint":
+      "Each claim was compared with the text of the sources it cites and is counted by its best result.",
+
+    "link.alive": "Link works",
+    "link.dead": "Dead link",
+    "link.unknown": "Link not confirmed",
+
+    "cite.label": "Source {n}: {title}",
+    "cite.checks": "in {n} of {total} claims",
+    "cite.showInSources": "Show in sources",
+    "cite.openPage": "Open page",
+
+    "why.relevance.high": "closely related to the question",
+    "why.relevance.mid": "related to the question",
+    "why.authority": "trusted publication",
+    "why.cited": "cited {n} times",
+    "why.recent": "recent ({date})",
+
+    "kind.web": "Web",
+    "kind.academic": "Academic",
+    "kind.preprint": "Preprint",
+
+    "evidence.meta_analysis": "Meta-analysis",
+    "evidence.systematic_review": "Systematic review",
+    "evidence.rct": "Randomised controlled trial",
+    "evidence.peer_reviewed": "Peer-reviewed",
+    "evidence.preprint": "Preprint",
+    "evidence.dataset": "Dataset",
+    "evidence.reputable_news": "News",
+    "evidence.blog": "Web page",
   },
 });

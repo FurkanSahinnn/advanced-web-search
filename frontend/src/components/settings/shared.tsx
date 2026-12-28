@@ -126,7 +126,7 @@ export function SaveBar({
           disabled={!dirty || busy}
           onClick={async () => setSaved(await run(onSave))}
         >
-          {busy && <Spinner size={13} className="text-current" />}
+          {busy && <Spinner size={13} className="text-current!" />}
           {busy ? t("settings.saving") : t("settings.save")}
         </Button>
         {dirty && !busy && (

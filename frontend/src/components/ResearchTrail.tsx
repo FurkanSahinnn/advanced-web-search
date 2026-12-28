@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
-import { Search, ChevronRight, ChevronDown } from "lucide-react";
+import { useMemo } from "react";
+import { Search } from "lucide-react";
 import type { RunQueryOut, SourceOut, SubtopicOut } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { sourceTitle } from "../lib/sourceText";
 import { cn } from "../lib/cn";
 
 function flatten(nodes: SubtopicOut[], out: SubtopicOut[] = []): SubtopicOut[] {
@@ -40,7 +41,6 @@ export function ResearchTrail({
   className?: string;
 }) {
   const { t } = useLang();
-  const [openDrops, setOpenDrops] = useState<Set<string>>(new Set());
 
   const groups = useMemo<Group[]>(() => {
     const flat = flatten(subtopics);
@@ -87,126 +87,83 @@ export function ResearchTrail({
     return out;
   }, [queries, subtopics, sources, t]);
 
-  const hasAny = groups.some((g) => g.queries.length || g.sources.length);
-  if (!hasAny) {
+  if (groups.length === 0)
     return (
-      <div
+      <p
         className={cn(
-          "flex h-full items-center justify-center px-4 text-center text-xs text-[var(--color-faint)]",
+          "px-4 py-12 text-center text-xs text-[var(--color-muted)]",
           className,
         )}
       >
         {t("trail.empty")}
-      </div>
+      </p>
     );
-  }
 
   return (
-    <div className={cn("h-full overflow-y-auto scrollbar-thin px-4 py-3", className)}>
-      <div className="mx-auto w-full max-w-3xl space-y-4">
+    <div className={cn("px-4 py-4", className)}>
+      <ul className="mx-auto w-full max-w-3xl divide-y divide-[var(--color-border)]">
         {groups.map((g) => {
           const kept = g.sources.filter((s) => s.score?.kept).length;
-          const cited = g.sources.filter((s) => citedSourceIds.has(s.id)).length;
+          const cited = g.sources.filter((s) => citedSourceIds.has(s.id));
           const dropped = g.sources.filter((s) => s.score && !s.score.kept);
-          // Prefix so the null catch-all bucket can never collide with an
-          // integer subtopic id once stringified.
-          const dropKey = g.key == null ? "g-null" : `g-${g.key}`;
-          const dropOpen = openDrops.has(dropKey);
           return (
-            <div
-              key={dropKey}
-              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
-            >
-              <div className="flex items-start gap-2">
-                <Search size={14} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-[var(--color-fg)]">
-                    {g.label}
-                  </p>
-                  {g.perspective && (
-                    <p className="text-[11px] italic text-[var(--color-faint)]">
-                      {g.perspective}
-                    </p>
-                  )}
-                </div>
-              </div>
-
+            <li key={g.key ?? "other"} className="py-4 first:pt-0">
+              <p className="text-sm font-medium leading-snug">{g.label}</p>
+              {g.perspective && (
+                <p className="text-xs text-[var(--color-muted)]">
+                  {g.perspective}
+                </p>
+              )}
               {g.queries.length > 0 && (
-                <div className="mt-2 space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                    {t("trail.queries")}
-                  </p>
+                <ul className="mt-2 space-y-1 text-xs">
                   {g.queries.map((q) => (
-                    <div
-                      key={`${q.id}-${q.round}-${q.query.slice(0, 24)}`}
-                      className="flex items-center gap-2 text-[11px] text-[var(--color-fg)]"
-                    >
-                      <span className="shrink-0 rounded bg-[var(--color-surface-2)] px-1 py-0.5 text-[9px] font-semibold text-[var(--color-muted)]">
-                        {t("trail.round")}{q.round}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate" title={q.query}>
+                    <li key={q.id} className="flex items-start gap-2">
+                      <Search
+                        size={12}
+                        className="mt-0.5 shrink-0 text-[var(--color-muted)]"
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 break-words">
                         {q.query}
                       </span>
-                      <span className="shrink-0 tabular-nums text-[var(--color-faint)]">
-                        {q.hits} {t("trail.hits")}
+                      <span className="shrink-0 tabular-nums text-[var(--color-muted)]">
+                        {q.round > 1 && `${t("trace.pass.round", { n: q.round })} · `}
+                        {t(q.hits === 1 ? "trail.hit" : "trail.hits", {
+                          n: q.hits,
+                        })}
                       </span>
-                    </div>
+                    </li>
                   ))}
-                </div>
+                </ul>
               )}
-
               {g.sources.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--color-muted)]">
-                  <span>{g.sources.length} {t("trail.found")}</span>
-                  <span className="text-[var(--color-good)]">{kept} {t("trail.kept")}</span>
-                  {cited > 0 && (
-                    <span className="text-[var(--color-accent)]">
-                      {cited} {t("source.citedShort")}
-                    </span>
-                  )}
-                  {dropped.length > 0 && (
-                    <button
-                      type="button"
-                      aria-expanded={dropOpen}
-                      onClick={() =>
-                        setOpenDrops((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(dropKey)) next.delete(dropKey);
-                          else next.add(dropKey);
-                          return next;
-                        })
-                      }
-                      className="inline-flex items-center gap-0.5 text-[var(--color-faint)] hover:text-[var(--color-fg)]"
-                    >
-                      {dropOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      {dropped.length} {t("trail.dropped")}
-                    </button>
-                  )}
-                </div>
+                <p className="mt-2 text-xs text-[var(--color-muted)]">
+                  {t("trail.summary", {
+                    found: g.sources.length,
+                    kept,
+                    cited: cited.length,
+                  })}
+                </p>
               )}
-
-              {dropOpen && dropped.length > 0 && (
-                <div className="mt-1.5 space-y-1 border-t border-[var(--color-border)] pt-1.5">
-                  {dropped.map((s) => (
-                    <div key={s.id} className="text-[11px] text-[var(--color-muted)]">
-                      <span className="text-[var(--color-fg)]">
-                        {s.title ?? s.canonical_id}
-                      </span>
-                      {s.score && (
-                        <span className="text-[var(--color-faint)]">
-                          {" "}
-                          — {s.score.match_score}
-                          {s.score.why_kept ? ` · ${s.score.why_kept}` : ""}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              {dropped.length > 0 && (
+                <details className="mt-1 text-xs text-[var(--color-muted)]">
+                  <summary className="w-fit cursor-pointer py-1 hover:text-[var(--color-fg)]">
+                    {t("trail.dropped", { n: dropped.length })}
+                  </summary>
+                  <ul className="mt-1 space-y-1 pl-4">
+                    {dropped.map((s) => (
+                      <li key={s.id}>
+                        {sourceTitle(s)}
+                        {s.score && ` (${Math.round(s.score.match_score)})`}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               )}
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </div>
   );
 }

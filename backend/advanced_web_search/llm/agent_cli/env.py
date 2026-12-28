@@ -11,6 +11,7 @@ import atexit
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping
@@ -67,6 +68,14 @@ _root: Path | None = None
 _lock = threading.Lock()
 
 
+def _is_ours(folder: Path) -> bool:
+    try:
+        info = folder.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and (os.name == "nt" or info.st_uid == os.geteuid())
+
+
 def scratch(name: str) -> Path:
     """A folder of our own, readable by this user only and removed at exit.
 
@@ -75,7 +84,8 @@ def scratch(name: str) -> Path:
     """
     global _root
     with _lock:
-        if _root is None or not _root.is_dir():  # also after a cleaner emptied /tmp
+        # Also after a cleaner emptied /tmp; another user may have taken the name since.
+        if _root is None or not _is_ours(_root):
             _root = Path(tempfile.mkdtemp(prefix="aws-cli-")).resolve()
         path = _root / name
         path.mkdir(mode=0o700, exist_ok=True)

@@ -36,6 +36,10 @@ def _contact() -> str:
     return get_settings().contact_email or "advanced-web-search@localhost"
 
 
+def _headers() -> dict[str, str]:
+    return {"User-Agent": user_agent(), "Accept-Encoding": "gzip, deflate"}
+
+
 def user_agent() -> str:
     return f"{_USER_AGENT} mailto:{_contact()}"
 
@@ -49,7 +53,7 @@ async def get_client() -> httpx.AsyncClient:
     global _client
     if _client is None or _client.is_closed:
         _client = httpx.AsyncClient(
-            headers={"User-Agent": user_agent()},
+            headers=_headers(),
             timeout=httpx.Timeout(25.0, connect=10.0),
             follow_redirects=True,
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
@@ -62,7 +66,7 @@ async def get_public_client() -> httpx.AsyncClient:
     global _public_client
     if _public_client is None or _public_client.is_closed:
         _public_client = httpx.AsyncClient(
-            headers={"User-Agent": user_agent()},
+            headers=_headers(),
             timeout=httpx.Timeout(25.0, connect=10.0),
             follow_redirects=True,
             max_redirects=10,
@@ -92,7 +96,14 @@ async def _read_capped(
 
     ``total_timeout`` is a WALL-CLOCK cap: httpx's read timeout is per chunk, so
     a server that drips bytes could otherwise hold the connection open for ever.
+
+    A chunk is decompressed as a whole before we can count it. One layer of gzip grows
+    64 KB to 64 MB at most; layers on top of each other and zstd turn a few KB into
+    gigabytes. We do not ask for those, so a server that sends them is up to no good.
     """
+    encodings = [e.lower() for e in resp.headers.get_list("content-encoding", split_commas=True) if e]
+    if len(encodings) > 1 or not {"gzip", "deflate", "identity"}.issuperset(encodings):
+        return None
     buf = bytearray()
     start = time.monotonic()
     async for chunk in resp.aiter_bytes():

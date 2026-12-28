@@ -130,7 +130,7 @@ export function RunRecovery({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <Button size="sm" disabled={busy} onClick={() => resume()}>
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {pause ? t("pause.resume") : t("common.retry")}
           </Button>
           {choice && (

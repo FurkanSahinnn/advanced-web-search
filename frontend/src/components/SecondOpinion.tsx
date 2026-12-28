@@ -1,13 +1,5 @@
 import { useState } from "react";
-import {
-  CheckCircle2,
-  CircleDashed,
-  CircleHelp,
-  ExternalLink,
-  Scale,
-  XCircle,
-  type LucideIcon,
-} from "lucide-react";
+import { ExternalLink, Scale } from "lucide-react";
 import { api } from "../lib/api";
 import { useLang } from "../lib/i18n";
 import { describeModel } from "../lib/models";
@@ -33,6 +25,7 @@ import { Dialog } from "./ui/dialog";
 import { Notice } from "./ui/notice";
 import { Progress } from "./ui/progress";
 import { Spinner } from "./ui/spinner";
+import { VerdictText } from "./verdict";
 import { cn } from "../lib/cn";
 
 /**
@@ -175,7 +168,7 @@ function AskDialog({
             {t("opinion.cancel")}
           </Button>
           <Button size="sm" disabled={!model || busy} onClick={start}>
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {t("opinion.start")}
           </Button>
         </div>
@@ -285,13 +278,6 @@ function Result({
   );
 }
 
-const VERDICT: Record<CitationVerdict, { icon: LucideIcon; tone: string }> = {
-  supported: { icon: CheckCircle2, tone: "text-[var(--color-good)]" },
-  partial: { icon: CircleDashed, tone: "text-[var(--color-warn)]" },
-  unsupported: { icon: XCircle, tone: "text-[var(--color-danger)]" },
-  unverifiable: { icon: CircleHelp, tone: "text-[var(--color-muted)]" },
-};
-
 function Verdict({ verdict }: { verdict: CitationVerdict | null }) {
   const { t } = useLang();
   if (!verdict)
@@ -300,13 +286,7 @@ function Verdict({ verdict }: { verdict: CitationVerdict | null }) {
         {t("opinion.noVerdict")}
       </span>
     );
-  const { icon: Icon, tone } = VERDICT[verdict];
-  return (
-    <span className="inline-flex items-center gap-1 text-[var(--color-fg)]">
-      <Icon size={13} className={cn("shrink-0", tone)} aria-hidden />
-      {t(`verify.${verdict}`)}
-    </span>
-  );
+  return <VerdictText verdict={verdict} />;
 }
 
 const GROUPS: Agreement[] = ["split", "undecided", "agree", "unchecked"];

@@ -39,7 +39,7 @@ export function VersionCard({ className }: { className?: string }) {
             void run(async () => setResult(await api.checkVersion()));
           }}
         >
-          {busy && <Spinner size={13} className="text-current" />}
+          {busy && <Spinner size={13} className="text-current!" />}
           {t(busy ? "version.checking" : "version.check")}
         </Button>
       </div>

@@ -5,7 +5,7 @@ export const home = messages({
   tr: {
     "home.heroTitle": "Popülerlik değil, kanıt.",
     "home.heroSub":
-      "Advanced Web Search; güncel, doğrulanmış ve yüksek kaliteli kaynakları çoklu-ajan mimarisiyle tarar. Arama motorlarının popülerlik sıralamasını aşar.",
+      "Bir soru sorun; akademik dizinlerde ve web'de aransın, kaynaklar puanlansın, sonuç her atıfı kaynağıyla karşılaştırılmış bir rapor olsun.",
     "home.queryLabel": "Araştırma sorunuz",
     "home.queryPlaceholder":
       "Örn. GLP-1 ilaçlarının uzun vadeli kardiyovasküler etkileri nelerdir?",
@@ -18,22 +18,35 @@ export const home = messages({
     "home.depth": "Arama derinliği",
     "home.submit": "Araştır",
     "home.submitting": "Başlatılıyor…",
-    "home.recent": "Son projeler",
+    "home.recent": "Projeler",
     "home.noProjects": "Henüz proje yok. İlk araştırmanızı başlatın.",
-    "home.value1": "Doğrulanmış iddialar",
-    "home.value1d":
-      "Her iddia, çapraz kaynaklarla adversaryal biçimde doğrulanır.",
-    "home.value2": "Güncel kaynaklar",
-    "home.value2d":
-      "Akademik, ön-baskı ve web kaynaklarını tazelik için sıralar.",
-    "home.value3": "Yüksek kalite",
-    "home.value3d": "Otorite, kanıt türü ve atıf etkisine göre puanlanır.",
     "home.startFailed": "Araştırma başlatılamadı",
     "home.quotaHint":
       "Bu derinlik çok sayıda model çağrısı yapar ve {name} limitinizden hissedilir ölçüde harcar.",
     "home.quotaLeft": "Kalan ({limit}): {percent}.",
     "home.quotaReached":
       "{name} kullanım limitiniz dolu. Araştırma, limit yenilenene kadar duraklar.",
+    "home.moreOptions": "Diğer seçenekler",
+    "home.approvalOn": "plan onayı açık",
+    "home.opinionOn": "ikinci görüş",
+    "home.examples": "Örnek sorular",
+    "home.example.1":
+      "Haftada dört gün çalışma verimliliği ve çalışan sağlığını nasıl etkiliyor?",
+    "home.example.2":
+      "Aralıklı oruç, kalori kısıtlamasından daha mı etkili? Kanıtlar ne diyor?",
+    "home.example.3":
+      "Katı hal bataryaların seri üretiminin önündeki teknik engeller neler?",
+    "home.example.4":
+      "Yapay zekâ kodlama asistanları yazılımcıların üretkenliğini artırıyor mu?",
+    "home.filter": "Duruma göre süz",
+    "home.filter.all": "Tüm durumlar",
+    "home.filter.active": "Sürenler",
+    "home.filter.done": "Tamamlananlar",
+    "home.filter.stopped": "Yarım kalanlar",
+    "home.searchProjects": "Projelerde ara",
+    "home.noMatch": "Bu filtrelere uyan proje yok.",
+    "home.loadFailed": "Projeler yüklenemedi",
+    "home.deleted": "Proje silindi",
 
     "depth.quick": "Hızlı",
     "depth.standard": "Standart",
@@ -70,7 +83,7 @@ export const home = messages({
   en: {
     "home.heroTitle": "Evidence, not popularity.",
     "home.heroSub":
-      "Advanced Web Search scans current, verified, high-quality sources with a multi-agent architecture. It goes beyond the popularity ranking of search engines.",
+      "Ask a question. It is searched in academic indexes and on the web, the sources are scored, and you get a report in which every citation was compared with its source.",
     "home.queryLabel": "Your research question",
     "home.queryPlaceholder":
       "e.g. What are the long-term cardiovascular effects of GLP-1 drugs?",
@@ -83,20 +96,35 @@ export const home = messages({
     "home.depth": "Search depth",
     "home.submit": "Research",
     "home.submitting": "Starting…",
-    "home.recent": "Recent projects",
+    "home.recent": "Projects",
     "home.noProjects": "No projects yet. Start your first research.",
-    "home.value1": "Verified claims",
-    "home.value1d": "Every claim is adversarially verified across sources.",
-    "home.value2": "Current sources",
-    "home.value2d": "Ranks academic, preprint and web sources for freshness.",
-    "home.value3": "High quality",
-    "home.value3d": "Scored by authority, evidence type and citation impact.",
     "home.startFailed": "Research could not be started",
     "home.quotaHint":
       "This depth makes many model calls and uses a noticeable share of your {name} limits.",
     "home.quotaLeft": "Left ({limit}): {percent}.",
     "home.quotaReached":
       "Your {name} usage limit is reached. Research will pause until it resets.",
+    "home.moreOptions": "More options",
+    "home.approvalOn": "plan approval on",
+    "home.opinionOn": "second opinion",
+    "home.examples": "Example questions",
+    "home.example.1":
+      "How does a four-day work week affect productivity and employee health?",
+    "home.example.2":
+      "Is intermittent fasting more effective than calorie restriction? What is the evidence?",
+    "home.example.3":
+      "What technical obstacles stand in the way of mass-producing solid-state batteries?",
+    "home.example.4":
+      "Do AI coding assistants make software developers more productive?",
+    "home.filter": "Filter by status",
+    "home.filter.all": "Any status",
+    "home.filter.active": "In progress",
+    "home.filter.done": "Done",
+    "home.filter.stopped": "Unfinished",
+    "home.searchProjects": "Search projects",
+    "home.noMatch": "No project matches these filters.",
+    "home.loadFailed": "Projects could not be loaded",
+    "home.deleted": "Project deleted",
 
     "depth.quick": "Quick",
     "depth.standard": "Standard",

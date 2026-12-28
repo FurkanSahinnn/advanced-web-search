@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,7 +91,7 @@ def _absolute(cli: str, raw: str) -> Path:
     raw = raw.strip().strip('"')
     if "\0" in raw or "\n" in raw:
         raise _refuse(cli, "The path contains invalid characters.")
-    if raw.startswith(("\\\\", "//")):
+    if raw.replace("/", "\\").startswith("\\\\"):
         # Merely looking at a network path sends the user's Windows credentials there.
         raise _refuse(cli, "Network paths are not allowed.")
     path = Path(raw).expanduser()
@@ -114,6 +113,9 @@ def check_path(cli: str, raw: str) -> Path:
             cli, f"This is not a {CLI_LABELS[cli]} program: the file must be named {names}."
         )
     problem = _unusable(path)
+    # A place we would look at by ourselves is no riskier when it is typed in.
+    if not problem and path not in (known for known, _ in candidates(cli)):
+        problem = _foreign(path)
     if problem:
         raise _refuse(cli, f"{path}: {problem}")
     return path
@@ -123,7 +125,30 @@ def check_config_dir(cli: str, raw: str) -> Path:
     path = _absolute(cli, raw)
     if not path.is_dir():
         raise _refuse(cli, f"{path} is not an existing folder.")
+    # The settings in it can name programs to run.
+    if problem := _foreign(path, folder=True):
+        raise _refuse(cli, f"{path}: {problem}")
     return path
+
+
+def _foreign(path: Path, *, folder: bool = False) -> str | None:
+    """Why another user of this computer decides what is at ``path``, or None.
+
+    The API has no login, so every local user can reach it. Without this check they
+    could have us run a program of theirs, with the rights of our user.
+    """
+    if os.name == "nt":
+        return None
+    trusted = {0, os.geteuid()}
+    real = path.resolve()
+    if any(p.lstat().st_uid not in trusted for p in {path, *path.parents, real, *real.parents}):
+        return "belongs to another user of this computer."
+    info = real.stat()
+    if folder and info.st_mode & stat.S_IWOTH and (
+        info.st_mode & stat.S_ISVTX or info.st_uid != os.geteuid()
+    ):
+        return "every user of this computer can write to it."
+    return None
 
 
 def _unusable(path: Path) -> str | None:
@@ -237,6 +262,20 @@ def candidates(cli: str) -> list[tuple[Path, PathSource]]:
     return list(out.items())
 
 
+def _node(beside: Path) -> str | None:
+    """Node.js from PATH, else from the folder of the script.
+
+    Not shutil.which: it accepts relative PATH entries and, on Windows, looks into the
+    current folder first, where a downloaded project may have a node.exe.
+    """
+    name = "node.exe" if os.name == "nt" else "node"
+    folders = [Path(entry) for entry in (os.getenv("PATH") or "").split(os.pathsep) if entry]
+    return next(
+        (str(f / name) for f in (*folders, beside) if f.is_absolute() and _unusable(f / name) is None),
+        None,
+    )
+
+
 def _launcher(cli: str, path: Path) -> tuple[str, ...]:
     """argv for ``path``. Raises LLMError when it must not or cannot be started."""
     suffix = path.suffix.lower()
@@ -245,7 +284,7 @@ def _launcher(cli: str, path: Path) -> tuple[str, ...]:
         raise _refuse(cli, f"{path} is a shell wrapper. Choose the program itself.")
     if suffix not in _SCRIPT_SUFFIXES:
         return (str(path),)
-    node = shutil.which("node") or shutil.which("node", path=str(path.parent))
+    node = _node(path.parent)
     if node is None:
         raise LLMError(
             "unavailable", f"{CLI_LABELS[cli]} needs Node.js, which was not found.", provider=cli

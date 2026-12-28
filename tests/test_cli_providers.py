@@ -5,6 +5,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -85,6 +86,52 @@ def test_unusable_custom_paths(path):
     with pytest.raises(LLMError) as info:
         discovery.check_path("claude", path)
     assert info.value.kind == "bad_request"
+
+
+@pytest.mark.parametrize("raw", ["/\\server\\share\\claude.exe", "\\/server/share/claude.exe"])
+def test_network_paths_with_mixed_slashes(raw):
+    """Windows takes these as \\\\server\\share too."""
+    with pytest.raises(LLMError, match="Network paths"):
+        discovery._absolute("claude", raw)
+
+
+@posix_only
+def test_programs_and_settings_of_other_users_are_refused(tmp_path, monkeypatch):
+    """The API has no login: another local user must not choose what runs as us."""
+    path = program(tmp_path / "claude")
+    folder = tmp_path / "config"
+    folder.mkdir()
+    link = tmp_path / "link/claude"
+    link.parent.mkdir()
+    link.symlink_to(path)
+    for good in (path, link):
+        assert discovery.check_path("claude", str(good)) == good
+    assert discovery.check_config_dir("codex", str(folder)) == folder
+
+    folder.chmod(0o1777)  # like /tmp
+    with pytest.raises(LLMError, match="can write to it"):
+        discovery.check_config_dir("codex", str(folder))
+
+    monkeypatch.setattr(discovery.os, "geteuid", lambda: os.getuid() + 1)
+    monkeypatch.setattr(discovery.Path, "lstat", lambda self: SimpleNamespace(st_uid=os.getuid() + 7))
+    for check, target in ((discovery.check_path, path), (discovery.check_config_dir, folder)):
+        with pytest.raises(LLMError, match="another user"):
+            check("codex" if target == folder else "claude", str(target))
+    monkeypatch.setattr(discovery, "candidates", lambda cli: [(path, "known")])
+    assert discovery.check_path("claude", str(path)) == path  # used without being typed in
+
+
+@posix_only
+def test_node_is_not_taken_from_the_current_folder(tmp_path, monkeypatch):
+    program(tmp_path / "bin/node")
+    real = program(tmp_path / "real/node")
+    script = tmp_path / "pkg/codex.js"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", "", str(real.parent)]))
+    assert discovery._launcher("codex", script) == (str(real), str(script))
+    monkeypatch.setenv("PATH", "bin")
+    with pytest.raises(LLMError, match="Node.js"):
+        discovery._launcher("codex", script)
 
 
 @pytest.mark.parametrize("cli, output, version", [
@@ -366,6 +413,16 @@ def test_doctor(no_other_llm, fake_cli, capsys):
     out = capsys.readouterr().out
     assert "Claude Code 2.1.358: ready" in out and "12.5% used" in out
     assert "Codex: not installed" in out and "npm install -g @openai/codex" in out
+
+
+def test_doctor_does_not_name_a_model_nobody_chose(no_other_llm, fake_cli, capsys):
+    fake_cli.install("claude")
+    command_line.main(["doctor"])
+    assert "Selected model: none yet" in capsys.readouterr().out
+
+    vault.set_active_llm("ollama", model="qwen3:4b")
+    command_line.main(["doctor"])
+    assert "Selected model: ollama_chat/qwen3:4b (cannot be used right now)" in capsys.readouterr().out
 
 
 def test_doctor_without_any_model(no_other_llm, fake_cli, capsys):

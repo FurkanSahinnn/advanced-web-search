@@ -1,23 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  ArrowRight,
-  FolderGit2,
-  Github,
-  Trash2,
-  TrendingUp,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { api, cleanRepoFilters } from "../lib/api";
 import { errorText } from "../lib/errors";
 import type { RepoFilters, RepoSearchOut } from "../lib/types";
 import { useLang } from "../lib/i18n";
-import { cn } from "../lib/cn";
+import { formatDay, parseServerTime } from "../lib/format";
+import { deleteWithUndo, usePendingDeletes } from "../lib/undoableDelete";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { Textarea } from "../components/ui/textarea";
-import { Spinner } from "../components/ui/spinner";
-import { StatusBadge } from "../components/StatusBadge";
+import { PageSpinner, Spinner } from "../components/ui/spinner";
+import { HISTORY_LIST, HistoryRow } from "../components/HistoryRow";
+import { FilterField, RepoHeader } from "../components/RepoHeader";
+import { EmptyNote, LoadError } from "../components/ui/loadState";
 import { NoModelBanner } from "../components/NoModelBanner";
 import { Notice } from "../components/ui/notice";
 import { useSettings } from "../lib/settings-store";
@@ -32,18 +29,21 @@ export function RepoSearch() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [history, setHistory] = useState<RepoSearchOut[]>([]);
+  const [history, setHistory] = useState<RepoSearchOut[] | null>(null);
+  const [historyError, setHistoryError] = useState<unknown>(null);
+  const deleted = usePendingDeletes();
   const { settings } = useSettings();
 
-  const loadHistory = () => {
-    api
-      .listRepoSearches()
-      .then(setHistory)
-      .catch(() => setHistory([]));
+  const loadHistory = async () => {
+    try {
+      setHistory(await api.listRepoSearches());
+      setHistoryError(null);
+    } catch (e) {
+      setHistoryError(e);
+    }
   };
-
   useEffect(() => {
-    loadHistory();
+    void loadHistory();
   }, []);
 
   const submit = async () => {
@@ -66,43 +66,16 @@ export function RepoSearch() {
     }
   };
 
-  const del = async (id: number) => {
-    await api.deleteRepoSearch(id).catch(() => {});
-    loadHistory();
-  };
+  const rows = (history ?? []).filter(
+    (s) => !deleted.has(`repo-search-${s.id}`),
+  );
 
   const setF = (patch: Partial<RepoFilters>) =>
     setFilters((f) => ({ ...f, ...patch }));
 
   return (
-    <div className="mx-auto max-w-[1100px] px-4 py-8">
-      <div className="mb-6 flex flex-wrap items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
-          <Github size={22} />
-        </div>
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-[var(--color-fg)]">
-            {t("repo.title")}
-          </h1>
-          <p className="text-sm text-[var(--color-muted)]">
-            {t("repo.tagline")}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2 sm:ml-auto">
-          <Button variant="outline" size="sm" onClick={() => nav("/repos/trending")}>
-            <TrendingUp size={15} />
-            {t("trending.title")}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => nav("/repos/collections")}
-          >
-            <FolderGit2 size={15} />
-            {t("repo.collections")}
-          </Button>
-        </div>
-      </div>
+    <div className="mx-auto max-w-3xl px-4 py-7 sm:py-10">
+      <RepoHeader title={t("repo.title")} description={t("repo.tagline")} />
 
       <div className="mb-4 space-y-2 empty:hidden">
         <NoModelBanner />
@@ -119,7 +92,7 @@ export function RepoSearch() {
         )}
       </div>
 
-      <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+      <div className="rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:p-4">
         <Textarea
           aria-label={t("repo.title")}
           value={query}
@@ -131,48 +104,55 @@ export function RepoSearch() {
           className="min-h-[92px]"
         />
 
-        {/* filters */}
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Input
-            aria-label={t("repo.programmingLanguage")}
-            placeholder={t("repo.programmingLanguage")}
-            value={filters.language ?? ""}
-            onChange={(e) => setF({ language: e.target.value })}
-            className="h-9 text-xs"
-          />
-          <Input
-            type="number"
-            min={0}
-            aria-label={t("repo.minStars")}
-            placeholder={t("repo.minStars")}
-            value={filters.min_stars ?? ""}
-            onChange={(e) =>
-              setF({ min_stars: e.target.value ? Number(e.target.value) : undefined })
-            }
-            className="h-9 text-xs"
-          />
-          <Input
-            aria-label={t("repo.license")}
-            placeholder={t("repo.license")}
-            value={filters.license ?? ""}
-            onChange={(e) => setF({ license: e.target.value })}
-            className="h-9 text-xs"
-          />
-          <Input
-            type="date"
-            aria-label={t("repo.pushedAfter")}
-            title={t("repo.pushedAfter")}
-            value={filters.pushed_after ?? ""}
-            onChange={(e) => setF({ pushed_after: e.target.value })}
-            className="h-9 text-xs"
-          />
+        <div className="mt-3 grid grid-cols-2 gap-x-2 gap-y-3 sm:grid-cols-4">
+          <FilterField label={t("repo.programmingLanguage")}>
+            <Input
+              value={filters.language ?? ""}
+              placeholder="Python"
+              onChange={(e) => setF({ language: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.minStars")}>
+            <Input
+              type="number"
+              min={0}
+              value={filters.min_stars ?? ""}
+              placeholder="0"
+              onChange={(e) =>
+                setF({
+                  min_stars: e.target.value
+                    ? Number(e.target.value)
+                    : undefined,
+                })
+              }
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.license")}>
+            <Input
+              value={filters.license ?? ""}
+              placeholder="MIT"
+              onChange={(e) => setF({ license: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.updatedAfter")}>
+            <Input
+              type="date"
+              value={filters.pushed_after ?? ""}
+              onChange={(e) => setF({ pushed_after: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-xs text-[var(--color-muted)]">
+            <label className="tap flex cursor-pointer items-center gap-1.5 text-xs text-[var(--color-muted)]">
               <input
                 type="checkbox"
+                className="h-4 w-4 accent-[var(--color-accent)]"
                 checked={filters.hide_forks ?? true}
                 onChange={(e) => setF({ hide_forks: e.target.checked })}
               />
@@ -193,60 +173,59 @@ export function RepoSearch() {
             onClick={submit}
             disabled={submitting || query.trim().length < 3}
           >
-            {submitting ? <Spinner size={16} /> : <ArrowRight size={16} />}
+            {submitting ? <Spinner size={16} className="text-current!" /> : <ArrowRight size={16} aria-hidden />}
             {submitting ? t("repo.searching") : t("repo.search")}
           </Button>
         </div>
         {error && (
-          <p className="mt-2 text-xs text-[var(--color-danger)]">{error}</p>
+          <Notice tone="danger" className="mt-3" title={t("home.startFailed")}>
+            {error}
+          </Notice>
         )}
       </div>
 
-      {/* history */}
-      <div className="mt-8">
-        <h2 className="mb-3 text-sm font-semibold text-[var(--color-fg)]">
+      <section className="mt-10" aria-labelledby="history">
+        <h2 id="history" className="mb-3 text-sm font-semibold">
           {t("repo.history")}
         </h2>
-        {history.length === 0 ? (
-          <p className="text-sm text-[var(--color-faint)]">
-            {t("repo.noHistory")}
-          </p>
+        {historyError ? (
+          <LoadError
+            title={t("repo.historyFailed")}
+            error={historyError}
+            onRetry={loadHistory}
+          />
+        ) : history === null ? (
+          <PageSpinner className="py-8!" />
+        ) : rows.length === 0 ? (
+          <EmptyNote>{t("repo.noHistory")}</EmptyNote>
         ) : (
-          <div className="space-y-1.5">
-            {history.map((s) => (
-              <div
+          <ul className={HISTORY_LIST}>
+            {rows.map((s) => (
+              <HistoryRow
                 key={s.id}
-                className={cn(
-                  "group relative flex items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 transition-colors hover:border-[var(--color-border-strong)]",
-                )}
-              >
-                <span className="shrink-0">
-                  {s.mode === "trending" ? (
-                    <TrendingUp size={15} className="text-[var(--color-accent)]" />
-                  ) : (
-                    <Github size={15} className="text-[var(--color-muted)]" />
-                  )}
-                </span>
-                <Link
-                  to={`/repos/${s.id}`}
-                  className="min-w-0 flex-1 truncate text-sm text-[var(--color-fg)] after:absolute after:inset-0"
-                >
-                  {s.query || t("repo.modeTrending")}
-                </Link>
-                <StatusBadge status={s.status} />
-                <button
-                  type="button"
-                  onClick={() => del(s.id)}
-                  aria-label={t("common.delete")}
-                  className="relative rounded text-[var(--color-muted)] transition-opacity hover:text-[var(--color-danger)] focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
+                to={`/repos/${s.id}`}
+                title={s.query || t("repo.modeTrending")}
+                meta={[
+                  s.mode === "trending" && s.query && t("repo.modeTrending"),
+                  s.created_at && formatDay(parseServerTime(s.created_at), lang),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                status={s.status}
+                onDelete={() =>
+                  deleteWithUndo({
+                    key: `repo-search-${s.id}`,
+                    message: t("repo.searchDeleted"),
+                    run: () => api.deleteRepoSearch(s.id),
+                    onDone: loadHistory,
+                    t,
+                  })
+                }
+              />
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </section>
     </div>
   );
 }
