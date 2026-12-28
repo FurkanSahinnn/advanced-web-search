@@ -23,8 +23,9 @@ from typing import Any, Optional
 from ..config import get_settings
 from ..utils.aio import gather_limited
 from ..utils.http import fetch_json
-from .academic_openalex import map_work
+from .academic_openalex import date_filter, map_work
 from .base import SourceCandidate
+from .scope import Scope
 
 _OPENALEX_BASE = "https://api.openalex.org/works"
 
@@ -140,16 +141,19 @@ async def _fetch_referenced(ids: list[str], total_budget: int) -> list[SourceCan
     return out
 
 
-async def _fetch_citing(openalex_id: str, per_seed: int, total_budget: int) -> list[SourceCandidate]:
+async def _fetch_citing(
+    openalex_id: str, per_seed: int, total_budget: int, scope: Scope
+) -> list[SourceCandidate]:
     """Fetch works that cite a given OpenAlex work."""
     out: list[SourceCandidate] = []
     oid = _short_id(openalex_id)
     if not oid:
         return out
+    flt = ",".join(f for f in (f"cites:{oid}", date_filter(scope)) if f)
     try:
         data = await fetch_json(
             _OPENALEX_BASE,
-            params=_params({"filter": f"cites:{oid}", "per_page": max(1, int(per_seed))}),
+            params=_params({"filter": flt, "per_page": max(1, int(per_seed))}),
         )
     except Exception:
         return out
@@ -169,6 +173,7 @@ async def expand_citations(
     *,
     per_seed: int = 8,
     total_limit: int = 60,
+    scope: Optional[Scope] = None,
 ) -> list[SourceCandidate]:
     """Expand a seed set of academic sources along the citation graph.
 
@@ -176,6 +181,7 @@ async def expand_citations(
     via referenced + citing works. Resilient: returns ``[]`` on any failure and
     never raises to the caller.
     """
+    scope = scope or Scope()
     try:
         if not seeds:
             return []
@@ -193,14 +199,17 @@ async def expand_citations(
             # forward: citing works
             oid = _short_id(work.get("id"))
             if oid:
-                found.extend(await _fetch_citing(oid, per_seed, total_limit))
+                found.extend(await _fetch_citing(oid, per_seed, total_limit, scope))
             return found
 
         per_seed_hits = await gather_limited(
             _SEED_CONCURRENCY, *(_expand(s) for s in seeds), return_exceptions=True
         )
         # In seed order, so the strongest seed keeps its place under the total limit.
-        collected = [c for hits in per_seed_hits if isinstance(hits, list) for c in hits]
+        collected = [c for hits in per_seed_hits if isinstance(hits, list) for c in hits
+                     if not scope.problem(c)]
+        for c in collected:
+            scope.clean(c)
         return collected[:total_limit]
     except Exception:
         return []

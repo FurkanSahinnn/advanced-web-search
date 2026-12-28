@@ -27,7 +27,9 @@ from ..graph.repo import runner as repo_runner
 from ..graph.run_manager import RunNotFoundError, RunStateError, manager
 from ..llm import agent_cli
 from ..utils import http
+from .routes_app import router as app_router
 from .routes_export import router as export_router
+from .routes_library import router as library_router
 from .routes_projects import router as projects_router
 from .routes_repo import router as repo_router
 from .routes_research import router as research_router
@@ -156,8 +158,8 @@ def create_app(bind_host: str | None = None) -> FastAPI:
         return {"status": "ok", "version": advanced_web_search.__version__}
 
     # API routers (registered BEFORE the SPA catch-all so /api 404s normally).
-    for r in (settings_router, projects_router, research_router, sources_router,
-              export_router, repo_router):
+    for r in (app_router, settings_router, projects_router, research_router, sources_router,
+              export_router, repo_router, library_router):
         app.include_router(r, prefix="/api")
 
     # --- Serve the built SPA from the same origin ---

@@ -73,12 +73,19 @@ def test_smart_search_requires_query(client):
 
 
 def test_trending_creates_search(client):
-    r = client.get("/api/repo/trending?language=Python&min_stars=100")
+    url = "/api/repo/trending?language=Python&min_stars=100"
+    # Reading must not start anything: a prefetch or a reload would cost model calls.
+    assert client.get(url).json() == {"search": None}
+    assert client.get("/api/repo/searches").json() == []
+    r = client.post(url)
     assert r.status_code == 200
     s = r.json()["search"]
     assert s["mode"] == "trending"
     assert s["filters"]["language"] == "Python"
     assert s["filters"]["min_stars"] == 100
+    assert client.get(url).json()["search"]["id"] == s["id"]
+    assert client.get("/api/repo/trending").json() == {"search": None}
+    assert len(client.get("/api/repo/searches").json()) == 1
 
 
 def test_repo_asks_history_persists(client):

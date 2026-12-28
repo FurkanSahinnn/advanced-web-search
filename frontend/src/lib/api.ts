@@ -292,6 +292,7 @@ export const api = {
     const qs = p.toString();
     return request<CreateRepoSearchResponse>(
       `/api/repo/trending${qs ? `?${qs}` : ""}`,
+      { method: "POST" },
     );
   },
   listRepoSearches: () => request<RepoSearchOut[]>("/api/repo/searches"),

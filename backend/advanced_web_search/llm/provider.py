@@ -392,7 +392,7 @@ def provider_label(model: str) -> str:
     return model.split("/", 1)[0] if "/" in model else ""
 
 
-def _preflight(model: str) -> None:
+def _preflight(model: str, *, exact: bool = False) -> None:
     """Raise when a model cannot work as configured, before any request is made."""
     prov = _provider_of(model)
     if prov and not vault.effective_cloud_key(prov):
@@ -413,7 +413,8 @@ def _preflight(model: str) -> None:
     elif _is_ollama(model) and not local_llm_enabled():
         # Reached only as the last resort of `auto`; an explicit choice of a local
         # model (pin or role override) is the user's own and is honoured.
-        explicit = _active_llm()["kind"] == "ollama" or model in role_overrides().values()
+        explicit = (exact or _active_llm()["kind"] == "ollama"
+                    or model in role_overrides().values())
         if not explicit:
             raise LLMError("unavailable", _no_model_message(), provider="ollama")
 
@@ -722,19 +723,24 @@ async def chat(
     temperature: float = 0.3,
     max_tokens: Optional[int] = None,
     json_mode: bool = False,
+    exact: bool = False,
 ) -> str:
-    """The model's answer. Raises LLMError when no answer could be obtained."""
+    """The model's answer. Raises LLMError when no answer could be obtained.
+
+    ``exact`` rules out the switch to the local model: for callers to whom it matters
+    who answered, such as a second opinion.
+    """
     model = resolve(role)
     if is_cli(model):
         return "".join(
             [t async for t in _cli_stream(model, messages, role=role, json_mode=json_mode)]
         )
-    _preflight(model)
+    _preflight(model, exact=exact)
     opts = {"temperature": temperature, "max_tokens": max_tokens, "json_mode": json_mode}
     try:
         return await _complete(model, messages, role=role, **opts)
     except LLMError as err:
-        local = await _fallback_model(model, err)
+        local = None if exact else await _fallback_model(model, err)
         if local is None:
             raise
         _announce_fallback(err, local)
@@ -794,6 +800,7 @@ async def chat_json(
     temperature: float = 0.2,
     max_tokens: Optional[int] = None,
     retries: int = 2,
+    exact: bool = False,
 ) -> Any:
     """Chat and parse a JSON object/array. None if unparseable after ``retries``.
 
@@ -801,7 +808,8 @@ async def chat_json(
     """
     msgs = list(messages)
     for _ in range(retries):
-        text = await chat(role, msgs, temperature=temperature, max_tokens=max_tokens, json_mode=True)
+        text = await chat(role, msgs, temperature=temperature, max_tokens=max_tokens,
+                          json_mode=True, exact=exact)
         data = extract_json(text)
         if data is not None:
             return data
@@ -862,7 +870,7 @@ def _routing(providers: list[str], models: list[str]) -> tuple[str, str | None, 
 
     mode is "none" when that model cannot be used; ``problem`` then says why.
     """
-    active = vault.current_active_llm()
+    active = _active_llm()
     kind, prov = active["kind"], active["provider"]
     custom = vault.current_custom_endpoint()
     if kind == "cli":

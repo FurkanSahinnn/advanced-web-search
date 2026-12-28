@@ -13,6 +13,8 @@ from fastapi import APIRouter, HTTPException, Response
 
 from .. import export as export_mod
 from ..db import repositories
+from ..graph.nodes.second_opinion import is_split, primary_verdict
+from ..graph.run_manager import load_json
 
 router = APIRouter(tags=["export"])
 
@@ -25,6 +27,21 @@ _FORMATS = {
     "markdown": (None, "text/markdown; charset=utf-8", "md"),
     "html": (None, "text/html; charset=utf-8", "html"),
 }
+
+
+async def _review(run: Optional[dict]) -> Optional[dict]:
+    """The run's latest second opinion, with the claims it disagrees on."""
+    summary = load_json((run or {}).get("second_opinion"))
+    if not run or not summary.get("checked"):
+        return None
+    splits = []
+    for claim in await asyncio.to_thread(repositories.get_claims, run["id"]):
+        first = primary_verdict(claim)
+        for r in claim["reviews"]:
+            if r["model"] == summary["model"] and is_split(first, r["verdict"]):
+                splits.append({"text": claim["text"], "first": first, "second": r["verdict"],
+                               "rationale": r["rationale"]})
+    return {**summary, "splits": splits}
 
 
 @router.get("/runs/{run_id}/export")
@@ -71,9 +88,10 @@ async def export_run(
 
     renderer, media_type, ext = _FORMATS[fmt]
     if fmt == "markdown":
-        body = export_mod.report_to_markdown(report, sources, project)
+        body = export_mod.report_to_markdown(report, sources, project, await _review(run))
     elif fmt == "html":
-        body = export_mod.to_html(report, sources, project, auto_print=inline_print)
+        body = export_mod.to_html(
+            report, sources, project, auto_print=inline_print, review=await _review(run))
     else:
         body = renderer(sources)
 

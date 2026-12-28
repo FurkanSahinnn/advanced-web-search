@@ -102,6 +102,14 @@ def no_network():
 
 
 @pytest.fixture(autouse=True)
+def no_real_user_dir(monkeypatch):
+    """`serve` leaves its address in the per-user data folder."""
+    from advanced_web_search import paths
+
+    monkeypatch.setattr(paths, "user_data_dir", lambda *a, **kw: str(_SESSION_ROOT / "user"))
+
+
+@pytest.fixture(autouse=True)
 def no_real_clis(monkeypatch):
     """A developer's own claude/codex/opencode must never be found, let alone asked."""
     from advanced_web_search.llm.agent_cli import discovery, status
@@ -165,11 +173,11 @@ def _fake_candidates():
 
 
 async def _fake_search_all(query, *, kinds=("web", "academic"),
-                           per_provider_limit=8, since=None, language=None):
+                           per_provider_limit=8, scope=None, language=None):
     return _fake_candidates()
 
 
-async def _fake_expand_citations(seeds, *, per_seed=8, total_limit=60):
+async def _fake_expand_citations(seeds, *, per_seed=8, total_limit=60, scope=None):
     from advanced_web_search.sources.base import SourceCandidate
 
     return [
@@ -198,7 +206,7 @@ def _messages_text(messages) -> str:
     return "\n".join(parts)
 
 
-async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, retries=2):
+async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, retries=2, exact=False):
     text = _messages_text(messages)
 
     # Verifier entailment judge: one result per item id
@@ -334,6 +342,10 @@ async def _fake_fetch_text(url, *, headers=None, retries=2, timeout=25.0):
     )
 
 
+async def _fake_fetch_json(url, **kw):
+    return None
+
+
 async def _fake_fetch_bytes(url, *, headers=None, retries=2, max_bytes=8_000_000):
     return b"%PDF-1.4 fake pdf bytes"
 
@@ -457,6 +469,12 @@ def patch_seams(monkeypatch):
     for module in (embedder, reranker):
         monkeypatch.setattr(module, "is_loaded", lambda: True)
         monkeypatch.setattr(module, "load", lambda: True)
+
+    # Retraction lookups: no register answers
+    from advanced_web_search.sources import integrity
+
+    monkeypatch.setattr(integrity, "fetch_json", _fake_fetch_json)
+    monkeypatch.setattr(integrity, "_cache", {})
 
     # HTTP
     monkeypatch.setattr(researcher_node, "fetch_text", _fake_fetch_text)

@@ -12,11 +12,20 @@ from ..config import language_name
 from ..db import repositories
 from ..graph import runner
 from ..graph.nodes.common import text_limit
+from ..graph.run_manager import load_json
 from ..llm.errors import LLMError
 from ..llm.provider import chat
-from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, ResumeRequest, RunOut
+from ..models.schemas import (
+    ApprovalDecision,
+    AskAnswerOut,
+    AskRequest,
+    ResumeRequest,
+    RunOut,
+    SecondOpinionRequest,
+)
 from ..retrieval import vector_store
 from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
+from ..sources import integrity
 from ..utils.text import detect_language
 from .routes_projects import _run_out
 from .streaming import event_stream, resume_options
@@ -68,6 +77,16 @@ async def cancel_run(run_id: int) -> dict:
     return {"ok": True}
 
 
+@router.post("/runs/{run_id}/second-opinion", status_code=202)
+async def second_opinion(run_id: int, body: SecondOpinionRequest | None = None) -> dict:
+    """Have another model check the claims of a finished report, in the background.
+
+    Its progress is part of the run's event stream.
+    """
+    await runner.start_second_opinion(run_id, body.model if body else None)
+    return {"status": "running"}
+
+
 @router.get("/runs/{run_id}", response_model=RunOut)
 async def get_run(run_id: int) -> RunOut:
     return _run_out(await _get_run(run_id))
@@ -113,6 +132,8 @@ async def ask_run(run_id: int, body: AskRequest) -> AskAnswerOut:
         except Exception:
             row = None
         titles[sid] = (row or {}).get("title") or ""
+        if integrity.status_of(load_json((row or {}).get("integrity"))) == "retracted":
+            titles[sid] = f"RETRACTED by its publisher: {titles[sid]}"
     context, order_sids = excerpts_by_source(
         hits, titles, text_limit("synthesizer", _ASK_CONTEXT_CHARS)
     )

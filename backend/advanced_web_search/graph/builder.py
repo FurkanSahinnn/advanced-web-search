@@ -1,10 +1,10 @@
 """
 Graph assembly + compilation.
 
-Wires the eight research nodes into a StateGraph over ResearchState with a
+Wires the research nodes into a StateGraph over ResearchState with a
 single conditional edge: after verification, loop back to the synthesizer when
 a fatal (all-citations-dead) claim survives and we are under the iteration cap,
-otherwise finalize.
+otherwise finalize (after an optional second opinion).
 
 A single process-wide AsyncSqliteSaver (backed by one long-lived aiosqlite
 connection) provides checkpointing so runs are resumable across the HITL
@@ -29,6 +29,7 @@ from .nodes import (
     synthesizer,
     verifier,
 )
+from .nodes.second_opinion import second_opinion
 from .state import ResearchState
 
 _compiled = None
@@ -76,6 +77,8 @@ def _build_state_graph():
     g.add_node("gap_analyzer", gap_analyzer)
     g.add_node("synthesizer", synthesizer)
     g.add_node("verifier", verifier)
+    # Named differently because "second_opinion" is a key of the state.
+    g.add_node("reviewer", second_opinion)
     g.add_node("finalizer", finalizer)
 
     g.add_edge(START, "planner")
@@ -94,8 +97,9 @@ def _build_state_graph():
     g.add_conditional_edges(
         "verifier",
         route_after_verify,
-        {"synthesizer": "synthesizer", "researcher": "researcher", "finalizer": "finalizer"},
+        {"synthesizer": "synthesizer", "researcher": "researcher", "finalizer": "reviewer"},
     )
+    g.add_edge("reviewer", "finalizer")
     g.add_edge("finalizer", END)
     return g
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
-from datetime import date
 from typing import Optional
 
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, bare_doi, iso_date, plain_text
+from .scope import Scope
 
 
 class OpenAlexProvider(SourceProvider):
@@ -25,7 +26,7 @@ class OpenAlexProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         params = {"search": query, "per_page": limit}
@@ -35,6 +36,8 @@ class OpenAlexProvider(SourceProvider):
         api_key = os.getenv("OPENALEX_API_KEY")
         if api_key:
             params["api_key"] = api_key
+        if dates := date_filter(scope):
+            params["filter"] = dates
 
         try:
             data = await fetch_json("https://api.openalex.org/works", params=params)
@@ -55,6 +58,12 @@ class OpenAlexProvider(SourceProvider):
 
     def _map(self, r: dict) -> Optional[SourceCandidate]:
         return map_work(r, provider=self.name)
+
+
+def date_filter(scope: Optional[Scope]) -> str:
+    """The period of a scope as an OpenAlex filter, "" if there is none."""
+    ends = (("from_publication_date", scope and scope.since), ("to_publication_date", scope and scope.until))
+    return ",".join(f"{name}:{day}" for name, day in ends if day)
 
 
 def _abstract(inverted: Optional[dict]) -> Optional[str]:
@@ -103,6 +112,7 @@ def map_work(r: dict, *, provider: str) -> Optional[SourceCandidate]:
         doi=doi,
         cited_by_count=r.get("cited_by_count"),
         is_oa=bool(open_access.get("is_oa")),
+        integrity=integrity.from_openalex(r),
         # The index repeats the abstract word by word; it is by far the largest field.
         raw={k: v for k, v in r.items() if k != "abstract_inverted_index"},
     ).normalize()

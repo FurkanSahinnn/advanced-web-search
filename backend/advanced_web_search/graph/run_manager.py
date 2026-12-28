@@ -52,6 +52,8 @@ class Driver(NamedTuple):
     # The frame describing the stored state of a run nobody is driving, or None
     # when the run does not exist.
     state_frame: Callable[[int], Awaitable[Optional[dict]]]
+    # Work with its own slots, which does not report that it waits for one.
+    pool: Optional[str] = None
 
 
 class EventLog:
@@ -170,9 +172,10 @@ class RunManager:
                 if previous is not None:
                     await asyncio.wait({previous.task})
                 slot = self._slots.setdefault(
-                    job.driver.kind, asyncio.Semaphore(get_settings().max_concurrent_runs)
+                    job.driver.pool or job.driver.kind,
+                    asyncio.Semaphore(get_settings().max_concurrent_runs),
                 )
-                if slot.locked():
+                if slot.locked() and job.driver.pool is None:
                     job.publish(queued_frame(job.id))
                 async with slot:
                     await job.driver.drive(job)

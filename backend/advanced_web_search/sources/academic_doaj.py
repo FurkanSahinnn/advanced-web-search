@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider, extract_doi, plain_text
+from .scope import Scope
 
 
 class DoajProvider(SourceProvider):
@@ -23,7 +23,7 @@ class DoajProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         from urllib.parse import quote

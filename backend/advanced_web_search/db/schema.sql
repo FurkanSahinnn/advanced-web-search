@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS runs (
     pause_reason   TEXT,                           -- auth|rate_limit|not_installed|unavailable|interrupted
     pause_message  TEXT,
     pause_provider TEXT,
-    resume_at      TEXT                            -- ISO UTC: when a usage limit resets
+    resume_at      TEXT,                           -- ISO UTC: when a usage limit resets
+    second_opinion TEXT                            -- JSON: the latest second opinion (model, status, counts)
 );
 CREATE INDEX IF NOT EXISTS ix_runs_project ON runs(project_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_runs_thread ON runs(thread_id);
@@ -74,6 +75,7 @@ CREATE TABLE IF NOT EXISTS sources (
     cited_by_count INTEGER,
     is_oa          INTEGER NOT NULL DEFAULT 0,
     raw            TEXT,                            -- JSON of provider payload
+    integrity      TEXT,                            -- JSON: retracted|corrected|concern, notice, whether it was checked
     fetched_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS ix_sources_run ON sources(run_id);
@@ -128,6 +130,18 @@ CREATE TABLE IF NOT EXISTS citations (
     support_score    REAL                                -- 0-1 claim<->source similarity (prefilter)
 );
 CREATE INDEX IF NOT EXISTS ix_citations_claim ON citations(claim_id);
+
+-- What another model (a "second opinion") says about a claim. The Verifier's own
+-- verdict stays on the citations; this never replaces it.
+CREATE TABLE IF NOT EXISTS claim_reviews (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id     INTEGER NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    model        TEXT NOT NULL,
+    verdict      TEXT NOT NULL,                      -- supported|partial|unsupported|unverifiable
+    rationale    TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (claim_id, model)
+);
 
 -- Final cited output of a run. One row per (run, language); newest wins.
 -- `ord` gives primary-first ordering (ord=0 = primary report).

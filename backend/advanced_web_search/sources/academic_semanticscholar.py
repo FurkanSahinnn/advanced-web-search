@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider, iso_date
+from .scope import Scope
 
 
 class SemanticScholarProvider(SourceProvider):
@@ -24,7 +24,7 @@ class SemanticScholarProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         params = {
@@ -33,6 +33,8 @@ class SemanticScholarProvider(SourceProvider):
             "fields": "title,abstract,year,publicationDate,publicationTypes,authors,venue,journal,"
                       "citationCount,externalIds,isOpenAccess,openAccessPdf,url",
         }
+        if scope and scope.dated:
+            params["publicationDateOrYear"] = f"{scope.since}:{scope.until}"
         headers = None
         api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
         if api_key:

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, plain_text
+from .scope import Scope
 
 
 class CrossrefProvider(SourceProvider):
@@ -24,7 +25,7 @@ class CrossrefProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         params = {
@@ -36,6 +37,9 @@ class CrossrefProvider(SourceProvider):
         email = get_settings().contact_email
         if email:
             params["mailto"] = email
+        if scope and scope.dated:
+            ends = (("from-pub-date", scope.since), ("until-pub-date", scope.until))
+            params["filter"] = ",".join(f"{name}:{day}" for name, day in ends if day)
 
         try:
             data = await fetch_json("https://api.crossref.org/works", params=params)
@@ -98,6 +102,7 @@ class CrossrefProvider(SourceProvider):
             pdf_url=pdf_url,
             doi=doi,
             cited_by_count=it.get("is-referenced-by-count"),
+            integrity=integrity.from_crossref(it),
             raw=dict(it),
         )
         return cand.normalize()

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 from typing import Optional
 
 from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider
+from .scope import Scope
 
 
 class DuckDuckGoProvider(SourceProvider):
@@ -23,7 +23,7 @@ class DuckDuckGoProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         try:

@@ -15,6 +15,9 @@ The graph's state is checkpointed after every step. A run that goes on (after an
 approval, a pause, a crash) repeats at most the step it was in; the steps'
 database writes replace what an earlier attempt left behind.
 
+A finished run can get a second opinion (``start_second_opinion``). It stays ``done``
+meanwhile; how the review is doing is stored in ``runs.second_opinion``.
+
 The task and event machinery is in ``run_manager``.
 """
 
@@ -35,6 +38,15 @@ from ..llm.errors import LLMError, redact
 from ..llm.provider import begin_cost_capture, effective_model_map, use_run_llm
 from .builder import get_compiled_graph, release_checkpointer
 from .events import begin_run, failure_frame
+from .nodes.second_opinion import (
+    NONE_AVAILABLE,
+    STOPPED,
+    choose_model,
+    new_summary,
+    review,
+    started_frame,
+    writer_model,
+)
 from .run_manager import (
     CostMeter,
     Driver,
@@ -330,6 +342,75 @@ DRIVER = Driver("run", _drive, _stopped, _state_frame)
 
 
 # --------------------------------------------------------------------------- #
+# Second opinion on a finished run
+# --------------------------------------------------------------------------- #
+
+async def _drive_review(job: Job) -> None:
+    run_id = job.id
+    run = await asyncio.to_thread(repositories.get_run, run_id)
+    if run is None:
+        return
+    meter = CostMeter(
+        begin_cost_capture(),
+        lambda cost: repositories.add_run_cost(run_id, cost),
+        lambda: repositories.get_run(run_id),
+        job.publish, run_id,
+    )
+    try:
+        await review(run_id, load_json(run["second_opinion"])["model"],
+                     depth=load_json(run["config"]).get("depth"), publish=job.publish,
+                     announced=True)
+    finally:
+        await meter.save()
+    if frame := await _state_frame(run_id):
+        job.publish(frame)
+
+
+async def _review_stopped(job: Job) -> None:
+    if job.stop_reason != "delete":
+        # A job cancelled before it began never got to say so itself.
+        await asyncio.to_thread(repositories.fail_second_opinion, job.id, STOPPED)
+        if frame := await _state_frame(job.id):
+            job.publish(frame)
+
+
+REVIEW_DRIVER = Driver("run", _drive_review, _review_stopped, _state_frame, pool="review")
+
+
+async def start_second_opinion(run_id: int, model: Optional[str] = None) -> None:
+    """Have ``model`` (or a suitable one) check the claims of a finished run."""
+    run = await _require(run_id)
+    if run["status"] != "done":
+        raise await _refuse(run_id, "review")
+    claims = await asyncio.to_thread(repositories.get_claims, run_id)
+    if not any(cl["citations"] for cl in claims):
+        raise RunStateError("This report has no cited claims to check.")
+    if model is None:
+        async def _choose() -> Optional[str]:
+            use_run_llm(load_json(run["config"]).get("active_llm"))
+            return await choose_model(writer_model())
+
+        # In a task, so that the caller does not keep the run's backend.
+        model = await asyncio.create_task(_choose())
+        if model is None:
+            raise RunStateError(NONE_AVAILABLE)
+    calls = load_json(run["second_opinion"]).get("calls") or 0
+    if not await asyncio.to_thread(
+        repositories.begin_second_opinion, run_id, {**new_summary(model), "calls": calls}
+    ):
+        raise RunStateError("A second opinion on this report is already being prepared.")
+    # Before anything else, because it removes the end of the run from the event log:
+    # somebody who opens the report from here on has to follow the review.
+    depth = load_json(run["config"]).get("depth")
+    await manager.record("run", run_id, started_frame(run_id, model, depth, claims))
+    try:
+        manager.submit(REVIEW_DRIVER, run_id)
+    except RunStateError:
+        await asyncio.to_thread(repositories.fail_second_opinion, run_id, STOPPED)
+        raise
+
+
+# --------------------------------------------------------------------------- #
 # What the API does with runs
 # --------------------------------------------------------------------------- #
 
@@ -439,4 +520,5 @@ async def recover() -> None:
     ):
         await asyncio.to_thread(_mark_interrupted, run_id)
         await manager.record("run", run_id, await _state_frame(run_id))
+    await asyncio.to_thread(repositories.fail_second_opinion, None, STOPPED)
     await asyncio.to_thread(repositories.purge_checkpoints)

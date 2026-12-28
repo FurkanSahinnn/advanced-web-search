@@ -13,7 +13,7 @@ import re
 from datetime import date
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..config import AGENT_ROLES, CLOUD_DEFAULTS
 from ..llm.model_ids import CLI_PROVIDERS, is_cli, parse_cli
@@ -108,6 +108,24 @@ class ResearchScope(BaseModel):
         return self
 
 
+def _check_model_id(value: Optional[str]) -> Optional[str]:
+    value = (value or "").strip() or None
+    if value and ("/" not in value or (is_cli(value) and parse_cli(value) is None)):
+        raise ValueError(f"{value!r} is not a full model id")
+    return value
+
+
+class SecondOpinionOptions(BaseModel):
+    """Have another model judge the claims again. Without a ``model`` a usable one of
+    another vendor than the writer is chosen when it is needed."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    model: Optional[str] = Field(default=None, max_length=200)
+
+    _check = field_validator("model")(_check_model_id)
+
+
 class RunOptions(BaseModel):
     """Settings of one run. What is absent comes from the saved settings."""
     report_languages: Optional[list[str]] = None  # report output langs (menu: auto + supported)
@@ -126,7 +144,7 @@ class RunOptions(BaseModel):
     bilingual: Optional[bool] = None
     scope: Optional[ResearchScope] = None
     active_llm: Optional["ActiveLLM"] = None      # use another backend for this run only
-    second_opinion: Optional["ActiveLLM"] = None  # the backend that checks the claims
+    second_opinion: Optional["SecondOpinionOptions"] = None
 
     @field_validator("weights")
     @classmethod
@@ -135,13 +153,6 @@ class RunOptions(BaseModel):
             parts = list(value.model_dump().values())
             if not all(0 <= w < float("inf") for w in parts) or not sum(parts):
                 raise ValueError("weights must be zero or more, and not all zero")
-        return value
-
-    @field_validator("second_opinion")
-    @classmethod
-    def _check_second_opinion(cls, value: Optional["ActiveLLM"]) -> Optional["ActiveLLM"]:
-        if value is not None and value.kind == "auto":
-            raise ValueError("a second opinion needs an explicit model provider")
         return value
 
 
@@ -179,6 +190,14 @@ class ProjectOut(BaseModel):
 # Sources / scores / citations / report
 # --------------------------------------------------------------------------- #
 
+class SourceIntegrity(BaseModel):
+    """Whether the publisher retracted or corrected a work. ``checked`` false, or a null
+    status, means "not known", never "fine"."""
+    status: Optional[Literal["retracted", "corrected", "concern"]] = None
+    notice_url: Optional[str] = None
+    checked: bool = False
+
+
 class SourceOut(BaseModel):
     id: int
     subtopic_id: Optional[int] = None
@@ -194,6 +213,7 @@ class SourceOut(BaseModel):
     abstract: Optional[str] = None
     cited_by_count: Optional[int] = None
     is_oa: bool = False
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
     score: Optional[ScoreBreakdown] = None
 
 
@@ -203,6 +223,18 @@ class ClaimOut(BaseModel):
     text: str
     status: str = "supported"
     citations: list["CitationOut"] = Field(default_factory=list)
+    reviews: list["ClaimReview"] = Field(default_factory=list)  # second opinions
+
+
+Verdict = Literal["supported", "partial", "unsupported", "unverifiable"]
+
+
+class ClaimReview(BaseModel):
+    """What another model says about a claim. It does not replace the verifier's verdict."""
+    model: str
+    verdict: Verdict
+    rationale: str = ""
+    created_at: str = ""
 
 
 class CitationOut(BaseModel):
@@ -242,7 +274,7 @@ class ReportQuality(BaseModel):
       groundedness        share of claims their cited sources entail
       citation_precision  kept sources actually cited / kept sources
       citation_coverage   claims carrying >=1 citation / claims
-      answer_relevance    cosine(report, root question)
+      answer_relevance    cosine(report, root question), null when not measured
       source_diversity    unique domains / kept sources
       reranker_degraded   the relevance ranking collapsed to source order
       embeddings_degraded answer_relevance couldn't be computed (no embedder)
@@ -251,11 +283,34 @@ class ReportQuality(BaseModel):
     groundedness: float = 0.0
     citation_precision: float = 0.0
     citation_coverage: float = 0.0
-    answer_relevance: float = 0.0
+    answer_relevance: Optional[float] = None
     source_diversity: float = 0.0
     reranker_degraded: bool = False
     embeddings_degraded: bool = False
     overall: float = 0.0
+
+    @model_validator(mode="after")
+    def _not_measured(self) -> "ReportQuality":
+        if self.embeddings_degraded:
+            self.answer_relevance = None  # stored as 0 by earlier versions
+        return self
+
+
+class SecondOpinion(BaseModel):
+    """The latest second opinion on a report. ``checked`` claims got a verdict; those
+    whose first or second verdict is "unverifiable" neither agree nor disagree."""
+    model: str
+    status: Literal["running", "done", "error"]
+    checked: int = 0
+    agreed: int = 0
+    disagreed: int = 0
+    error: Optional[str] = None
+
+
+class SecondOpinionRequest(BaseModel):
+    model: Optional[str] = Field(default=None, max_length=200)  # null = choose one
+
+    _check = field_validator("model")(_check_model_id)
 
 
 class ReportOut(BaseModel):
@@ -279,6 +334,7 @@ class ReportOut(BaseModel):
     # Reference-free quality scorecard, set after verification. None for older
     # runs / before the verifier has run.
     quality: Optional[ReportQuality] = None
+    second_opinion: Optional[SecondOpinion] = None
     created_at: str
 
 
@@ -303,6 +359,46 @@ class RunOut(BaseModel):
     llm_calls: int = 0
 
 
+class UsageEstimate(BaseModel):
+    calls_min: int
+    calls_max: int
+    tokens_min: Optional[int] = None  # null: nothing to base a number on
+    tokens_max: Optional[int] = None
+    basis: Literal["history", "preset"]
+    runs_considered: int = 0
+
+
+class VersionInfo(BaseModel):
+    current: str
+
+
+class VersionCheck(VersionInfo):
+    latest: Optional[str] = None
+    update_available: bool = False
+    url: Optional[str] = None
+    error: Optional[str] = None
+
+
+class McpClientInfo(BaseModel):
+    id: Literal["claude", "codex", "opencode"]
+    label: str
+    command: Optional[str] = None           # adds the server, for the user's shell
+    config_snippet: Optional[str] = None    # the same as text for the settings file
+    config_path_hint: Optional[str] = None
+
+
+class McpTool(BaseModel):
+    name: str
+    description: str
+
+
+class McpInfo(BaseModel):
+    available: bool
+    reason: Optional[str] = None
+    clients: list[McpClientInfo]
+    tools: list[McpTool]
+
+
 class RunQueryOut(BaseModel):
     """One search query issued during the run (the research trail)."""
     id: int
@@ -316,6 +412,73 @@ class RunQueryOut(BaseModel):
 # --------------------------------------------------------------------------- #
 # Ask-the-Report (grounded follow-up Q&A)
 # --------------------------------------------------------------------------- #
+
+class SearchRequest(BaseModel):
+    """A search without a research run."""
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=10, ge=1, le=50)
+    scope: Optional[ResearchScope] = None
+    language: Optional[str] = Field(default=None, max_length=10)
+
+
+class SearchHit(BaseModel):
+    title: str
+    url: str
+    kind: str
+    provider: str
+    authors: list[str] = Field(default_factory=list)
+    venue: Optional[str] = None
+    published_date: Optional[str] = None
+    doi: Optional[str] = None
+    cited_by_count: Optional[int] = None
+    is_oa: bool = False
+    snippet: str = ""
+    evidence_type: str = "unknown"
+    match_score: int = 0
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
+
+
+class SearchResults(BaseModel):
+    total: int  # hits before ``limit``
+    ranking: Literal["model", "words"]
+    results: list[SearchHit]
+
+
+class LibraryRun(BaseModel):
+    run_id: int
+    project_id: int
+    question: str
+    status: str
+    started_at: str
+    finished_at: Optional[str] = None
+    has_report: bool = False
+
+
+class LibraryHit(BaseModel):
+    """A passage of a stored source (``source_id``) or of a report (without one)."""
+    run_id: int
+    question: str
+    text: str
+    source_id: Optional[int] = None
+    title: Optional[str] = None
+    url: Optional[str] = None
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
+
+
+class RunProgress(BaseModel):
+    run_id: int
+    question: str
+    status: str
+    step: Optional[str] = None  # the part of the pipeline that worked last
+    round: int = 0
+    sources_found: int = 0
+    sources_kept: int = 0
+    report_languages: list[str] = Field(default_factory=list)  # finished reports
+    pause_reason: Optional[str] = None
+    pause_message: Optional[str] = None
+    resume_at: Optional[str] = None
+    error: Optional[str] = None
+
 
 class AskRequest(BaseModel):
     """A follow-up question answered ONLY from a run's gathered sources."""
@@ -692,6 +855,9 @@ EventType = Literal[
     # llm_warning {kind, message, provider}: a model call failed, the run goes on
     # report_reset {language}: discard the report text streamed so far
     "run_paused", "llm_warning", "report_reset",
+    # second_opinion_started {model, total}, claim_review {claim_id, model, verdict,
+    # rationale}, second_opinion_finished {model, checked, agreed, disagreed, error}
+    "second_opinion_started", "claim_review", "second_opinion_finished",
     # GitHub repo-discovery frames (the repo graph; run_id slot carries search_id):
     "repo_found", "repo_scored", "repo_card", "repo_comparison",
     "rate_limit", "repo_finished",
