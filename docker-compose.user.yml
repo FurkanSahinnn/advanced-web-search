@@ -21,7 +21,10 @@ services:
     image: ghcr.io/furkansahinnn/advanced-web-search:latest
     container_name: advanced-web-search
     ports:
-      - "8787:8787"
+      # Reachable from this computer only: the app has no login. To expose it on
+      # your network on purpose, change this to "8787:8787" and list the name or
+      # IP people will type in .env, e.g. AWSEARCH_ALLOWED_HOSTS=192.168.1.20
+      - "127.0.0.1:8787:8787"
     env_file:
       - path: .env
         required: false
