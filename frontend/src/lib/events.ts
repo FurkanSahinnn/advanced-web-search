@@ -20,6 +20,12 @@ const MESSAGES: Rule[] = [
   [/^The limit of \d+ model calls for this run is nearly used up\./, "llmError.budget"],
   [/^The embedding model could not be loaded\./, "llmError.embeddings"],
   [/^The reranker model could not be loaded\./, "llmError.reranker"],
+  [/^Within the limits set for this run .+ were found\./, "llmError.scope"],
+  // Second opinion
+  [/^The second opinion was stopped before it was finished\.$/, "opinion.stopped"],
+  [/^No model of another vendor is available/, "opinion.noOther"],
+  [/^A second opinion on this report is already being prepared\.$/, "opinion.already"],
+  [/^This report has no cited claims to check\.$/, "opinion.noClaims"],
   // Progress
   [/^Retrieving sources \(round (\d+)\)$/, "event.retrieving", "round"],
   [/^Searching GitHub \((\d+) queries\)$/, "event.searchingGithub", "n"],

@@ -66,6 +66,7 @@ export const research = messages({
     "node.explainer": "Açıklayıcı",
     "node.comparator": "Karşılaştırıcı",
     "node.gap_analyzer": "Boşluk Analizi",
+    "node.second_opinion": "İkinci görüş",
 
     "trail.queries": "Sorgular",
     "trail.found": "bulundu",
@@ -221,6 +222,7 @@ export const research = messages({
     "node.explainer": "Explainer",
     "node.comparator": "Comparator",
     "node.gap_analyzer": "Gap Analysis",
+    "node.second_opinion": "Second opinion",
 
     "trail.queries": "Queries",
     "trail.found": "found",

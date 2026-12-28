@@ -18,7 +18,7 @@ import {
   type ReviewedClaim,
 } from "../lib/secondOpinion";
 import { useSettings } from "../lib/settings-store";
-import { knownMessage } from "../lib/events";
+import { localMessage } from "../lib/events";
 import { useOpinion } from "../lib/useOpinion";
 import type {
   CitationVerdict,
@@ -167,7 +167,7 @@ function AskDialog({
         <ReviewerPicker value={model} onChange={setPicked} config={config} />
         {error && (
           <Notice tone="danger" title={t("opinion.startFailed")}>
-            {error}
+            {localMessage(error, t)}
           </Notice>
         )}
         <div className="flex justify-end gap-2">
@@ -224,7 +224,11 @@ function Result({
   onAgain?: () => void;
 }) {
   const { t } = useLang();
-  const undecided = Math.max(0, o.checked - o.agreed - o.disagreed);
+  // Reviews that said "unverifiable" are not in `checked`.
+  const undecided = Math.max(
+    0,
+    Math.max(o.checked, o.reviews.size) - o.agreed - o.disagreed,
+  );
   const failed = o.status === "error";
   return (
     <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
@@ -248,7 +252,7 @@ function Result({
         </p>
         {failed && o.error && (
           <p className="break-words text-[var(--color-muted)]">
-            {knownMessage(o.error, t) ?? o.error}
+            {localMessage(o.error, t)}
           </p>
         )}
         <p className="text-[var(--color-muted)]">

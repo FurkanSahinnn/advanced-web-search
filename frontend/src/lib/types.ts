@@ -122,8 +122,8 @@ export interface ClaimReview {
   created_at?: string;
 }
 
-// A claim whose first or second verdict is "unverifiable" counts as checked but
-// neither as agreed nor as disagreed.
+// `checked` counts the claims the reviewer could judge. Of those, the ones the
+// first check could not judge are neither agreed nor disagreed.
 export interface SecondOpinion {
   model: string;
   status: "running" | "done" | "error";
@@ -654,7 +654,9 @@ export type LLMWarningKind =
   | LLMErrorKind
   | "budget"
   | "embeddings"
-  | "reranker";
+  | "reranker"
+  | "scope"
+  | "retracted";
 
 export interface LLMWarningData {
   kind: LLMWarningKind;

@@ -46,6 +46,11 @@ export const features = messages({
     "opinion.group.agree": "Aynı görüş",
     "opinion.group.unchecked": "Denetlenmeyen",
     "opinion.cancel": "Vazgeç",
+    "opinion.stopped": "İkinci görüş tamamlanmadan durduruldu.",
+    "opinion.noOther":
+      "İkinci görüş için başka bir şirketin modeli yok. API anahtarı ekleyin, başka bir CLI ile giriş yapın veya modeli kendiniz seçin.",
+    "opinion.already": "Bu rapor için bir ikinci görüş zaten hazırlanıyor.",
+    "opinion.noClaims": "Bu raporda denetlenecek atıflı bir iddia yok.",
 
     "integrity.retracted": "Geri çekildi",
     "integrity.concern": "Endişe bildirimi",
@@ -87,6 +92,7 @@ export const features = messages({
     "scope.badRange": "Başlangıç tarihi bitiş tarihinden sonra.",
     "scope.clear": "Kapsamı temizle",
     "scope.fix": "Önce arama kapsamındaki hatayı düzeltin.",
+    "scope.undated": "Tarihi bilinmeyen sayfalar elenmez, geride sıralanır.",
 
     "estimate.calls": "Yaklaşık {n} model çağrısı",
     "estimate.tokens": "{n} token",
@@ -163,6 +169,12 @@ export const features = messages({
     "opinion.group.agree": "Same view",
     "opinion.group.unchecked": "Not checked",
     "opinion.cancel": "Cancel",
+    "opinion.stopped": "The second opinion was stopped before it was finished.",
+    "opinion.noOther":
+      "No model from another company is available. Add an API key, sign in to another CLI or choose a model yourself.",
+    "opinion.already":
+      "A second opinion on this report is already being prepared.",
+    "opinion.noClaims": "This report has no cited claims to check.",
 
     "integrity.retracted": "Retracted",
     "integrity.concern": "Expression of concern",
@@ -204,6 +216,7 @@ export const features = messages({
     "scope.badRange": "The first date is after the last one.",
     "scope.clear": "Clear the scope",
     "scope.fix": "Fix the problem in the search scope first.",
+    "scope.undated": "Pages without a known date are kept but rank lower.",
 
     "estimate.calls": "About {n} model calls",
     "estimate.tokens": "{n} tokens",

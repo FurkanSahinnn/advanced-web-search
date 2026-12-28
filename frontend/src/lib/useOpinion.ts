@@ -38,11 +38,11 @@ export function useOpinion({
   const [later, setLater] = useState<ResearchEvent[]>([]);
   const stored = useMemo(() => storedOpinion(report, claims), [report, claims]);
   const live = useMemo(() => {
-    const seen = events[events.length - 1]?.seq ?? 0;
-    return opinionFromEvents([
-      ...events.filter((e) => TYPES.has(e.type)),
-      ...later.filter((e) => e.run_id === runId && e.seq > seen),
-    ]);
+    // The own connection starts at the beginning, so it is complete by itself.
+    // The two cannot be joined: a check on a finished run takes the place of
+    // the event that ended the run.
+    const own = later.filter((e) => e.run_id === runId);
+    return opinionFromEvents(own.length > 0 ? own : events);
   }, [events, later, runId]);
 
   const following = finished && stored?.status === "running";

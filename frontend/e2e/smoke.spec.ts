@@ -98,7 +98,9 @@ test("the language can be switched and is remembered", async ({ page }) => {
   await expect(page.getByLabel("Araştırma sorunuz")).toBeVisible();
 });
 
-test("scope and a second opinion travel with the research", async ({ page }) => {
+test("scope and a second opinion travel with the research", async ({
+  page,
+}) => {
   await mock(page, { active_llm: CLAUDE, pause: null });
   await page.goto("/");
   await expect(page.getByText("About 12–20 model calls")).toBeVisible();
@@ -113,10 +115,14 @@ test("scope and a second opinion travel with the research", async ({ page }) => 
   await page.waitForURL("**/research/7");
   await expect(page.getByText("Only nih.gov")).toBeVisible();
   await page.getByRole("tab", { name: "Report" }).click();
-  await expect(page.getByText("This report cites a retracted paper")).toBeVisible();
+  await expect(
+    page.getByText("This report cites a retracted paper"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Show the claims" }).click();
   const claims = page.getByRole("dialog").getByRole("listitem");
-  await expect(claims.first()).toContainText("GLP-1 drugs reduce hospital stays");
+  await expect(claims.first()).toContainText(
+    "GLP-1 drugs reduce hospital stays",
+  );
 
   const sent = (await mock(page)).find((l) => l.path === "/api/projects");
   expect(sent?.body).toMatchObject({
@@ -127,11 +133,17 @@ test("scope and a second opinion travel with the research", async ({ page }) => 
 });
 
 test("another model can be asked about a finished report", async ({ page }) => {
-  await mock(page, { active_llm: CLAUDE, finished: {} });
+  await mock(page, { active_llm: CLAUDE, finished: {}, pace: 400 });
   await page.goto("/research/7");
   await page.getByRole("tab", { name: "Report" }).click();
   await page.getByRole("button", { name: "Get a second opinion" }).click();
   await page.getByRole("button", { name: "Start the check" }).click();
+  await expect(page.getByText("is checking the claims")).toBeVisible();
+  // Opening the report again in the meantime does not make the run look unfinished.
+  await page.reload();
+  await page.getByRole("tab", { name: "Report" }).click();
+  await expect(page.getByText("is checking the claims")).toBeVisible();
+  await expect(page.getByText("Completed", { exact: true })).toBeVisible();
   await expect(
     page.getByText("The models disagree on 1 of 5 checked claims"),
   ).toBeVisible();

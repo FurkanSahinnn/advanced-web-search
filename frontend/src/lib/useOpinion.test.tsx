@@ -57,7 +57,8 @@ it("follows a check on a finished run until the stored result says it is over", 
     events,
     report: report({}),
   });
-  FakeEventSource.last.send(event("run_finished", 9), started(10), review(11, 1));
+  // Its events take the place of the one that ended the run.
+  FakeEventSource.last.send(started(9), review(10, 1));
   expect(result.current).toMatchObject({ status: "running", checked: 1, total: 2 });
 
   // Cut off half-way: it asks for the stored state and goes on where it was.
@@ -65,8 +66,8 @@ it("follows a check on a finished run until the stored result says it is over", 
   expect(refresh).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(2100));
   expect(FakeEventSource.all).toHaveLength(2);
-  expect(FakeEventSource.last.after).toBe("11");
-  FakeEventSource.last.send(review(11, 1), review(12, 2));
+  expect(FakeEventSource.last.after).toBe("10");
+  FakeEventSource.last.send(review(10, 1), review(11, 2));
   expect(result.current?.checked).toBe(2);
 
   rerender({

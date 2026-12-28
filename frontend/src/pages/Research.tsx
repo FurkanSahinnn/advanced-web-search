@@ -99,7 +99,10 @@ export function Research() {
 
   const stream = useRunStream(runId);
   // Verdicts, reviews and retraction notices are stored, not streamed.
-  const finished = stream.status === "finished";
+  // A run that ended well stays that way, but a second opinion opens its event
+  // stream again.
+  const finished =
+    stream.status === "finished" || detail?.latest_run?.status === "done";
   const isStale = !!detail?.latest_run && !detail.latest_run.finished_at;
   useEffect(() => {
     if (finished && isStale) void refresh();
@@ -165,13 +168,15 @@ export function Research() {
   const rootQuery = detail?.project.root_query ?? "";
   const title = detail?.project.title || rootQuery;
 
-  const effectiveStatus =
-    stream.status === "idle"
+  const effectiveStatus = finished
+    ? "finished"
+    : stream.status === "idle"
       ? (detail?.latest_run?.status ?? detail?.project.status ?? "idle")
       : stream.status;
 
   const isStreaming =
-    stream.status === "running" || stream.status === "connecting";
+    !finished &&
+    (stream.status === "running" || stream.status === "connecting");
   const hasReport = !!report || stream.tokens.length > 0;
 
   // Source ids actually cited in the displayed report: scan its body for [n]
@@ -264,7 +269,7 @@ export function Research() {
   // error) has arrived; a reopened finished run only re-emits a node-less
   // `run_finished`, so it falls through to the reconstruction.
   const liveHasTrace = stream.events.some(
-    (e) => e.node != null || e.type === "error",
+    (e) => e.type === "node_started" || e.type === "error",
   );
   const traceEvents = liveHasTrace ? stream.events : reconstructedTrace;
 

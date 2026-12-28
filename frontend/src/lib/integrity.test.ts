@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { sourceWith } from "../test/fixtures";
 import { flaggedSources, integrityCoverage } from "./integrity";
-import type { IntegrityStatus } from "./types";
+import type { IntegrityStatus, ScoreBreakdown } from "./types";
 
 const notice = (status: IntegrityStatus | null, checked = true) => ({
   status,
@@ -22,7 +22,7 @@ it("lists only cited sources with a notice, retractions first", () => {
   ).toEqual([2, 1]);
 });
 
-it("counts papers that were not looked up, and leaves web pages out", () => {
+it("counts papers that were not looked up, and leaves out web pages and dropped papers", () => {
   expect(integrityCoverage([sourceWith({ id: 1 })])).toBeNull();
   expect(
     integrityCoverage([
@@ -30,6 +30,11 @@ it("counts papers that were not looked up, and leaves web pages out", () => {
       sourceWith({ id: 2, integrity: notice(null, false) }),
       sourceWith({ id: 3, integrity: null }),
       sourceWith({ id: 4, kind: "web", integrity: notice(null, false) }),
+      sourceWith({
+        id: 5,
+        score: { kept: false } as ScoreBreakdown,
+        integrity: notice(null, false),
+      }),
     ]),
   ).toEqual({ papers: 3, unchecked: 2 });
 });

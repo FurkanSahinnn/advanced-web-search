@@ -19,11 +19,16 @@ export function flaggedSources(
     .sort((a, b) => rank(a) - rank(b));
 }
 
-/** How many papers were looked up; null when the backend does not do that. */
+/**
+ * How many of the papers in use were looked up; null when the backend does not
+ * do that. Papers that were dropped are never looked up.
+ */
 export function integrityCoverage(
   sources: SourceOut[],
 ): { papers: number; unchecked: number } | null {
-  const papers = sources.filter((s) => isPaper(s) && s.integrity !== undefined);
+  const papers = sources.filter(
+    (s) => isPaper(s) && s.score?.kept !== false && s.integrity !== undefined,
+  );
   if (papers.length === 0) return null;
   return {
     papers: papers.length,

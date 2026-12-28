@@ -71,6 +71,9 @@ export const common = messages({
       "Yerel arama modeli yüklenemedi, kaynaklar yalnızca kelimelere göre aranıyor. Başka sözcüklerle ya da başka dilde yazılmış eşleşmeler kaçabilir",
     "llmError.reranker":
       "Sıralama modeli yüklenemedi, kaynaklar ortak kelimelere göre sıralanıyor. Sıralama daha az isabetli",
+    "llmError.scope":
+      "Arama kapsamı içinde az kaynak bulundu, daha geniş bir kapsam raporu sağlamlaştırır",
+    "llmError.retracted": "Rapor geri çekilmiş bir yayına atıf yapıyor",
   },
   en: {
     "app.title": "Advanced Web Search",
@@ -141,5 +144,8 @@ export const common = messages({
       "The local search model could not be loaded, so sources are searched by words only. Matches in other wordings or languages may be missed",
     "llmError.reranker":
       "The ranking model could not be loaded, so sources are ranked by shared words, which is less accurate",
+    "llmError.scope":
+      "Few sources were found within the search scope, a wider one would give the report a firmer basis",
+    "llmError.retracted": "The report cites a retracted paper",
   },
 });

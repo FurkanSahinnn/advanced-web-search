@@ -253,11 +253,11 @@ function finishedRun({ opinion, ...config }) {
   for (const e of collect()) emit(r, ...e);
   r.report = { ...REPORT };
   r.claims = structuredClone(CLAIMS);
-  emit(r, "run_finished", { status: "done" }, "finalizer");
   for (const step of opinion ? review(r, opinion) : []) {
     if (typeof step === "function") step();
     else emit(r, ...step);
   }
+  emit(r, "run_finished", { status: "done" }, "finalizer");
 }
 
 // ----- Settings -----
@@ -518,11 +518,14 @@ const newerRoutes = [
       r.report.second_opinion = { model, status: "running", checked: 0, agreed: 0, disagreed: 0, error: null };
       for (const c of r.claims) c.reviews = [];
       r.reviewing = true;
+      // The review takes the place of the event that ended the run.
+      r.events.pop();
       void play(r, [
         ...review(r, model),
         () => {
           r.reviewing = false;
-          settle(r, r.row.status);
+          emit(r, "run_finished", { status: "done" }, "finalizer");
+          settle(r, "done");
         },
       ]);
       return [202, { status: "running" }];

@@ -142,6 +142,10 @@ export function ScopeControls({
             </Field>
           </div>
 
+          <p className="text-xs leading-relaxed text-[var(--color-muted)]">
+            {t("scope.undated")}
+          </p>
+
           {problem && <Problem>{t(problem)}</Problem>}
           {parts.length > 0 && (
             <Button
