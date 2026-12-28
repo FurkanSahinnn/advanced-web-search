@@ -390,7 +390,7 @@ async def synthesizer(state: dict) -> dict:
             continue
         cl_citations: list[dict] = []
         cited_here: set[int] = set()
-        for cit in (cl.get("citations") or []):
+        for cit in _citation_list(cl.get("citations")):
             n = _int(cit.get("n") if isinstance(cit, dict) else cit)
             src_id = source_of_n.get(n) if n is not None else None
             if src_id is None or n in cited_here:
@@ -553,6 +553,13 @@ def _int(value: Any) -> int | None:
     """A number a model may write as 3, "3", "Q3" or "[3]"."""
     m = re.search(r"\d+", str(value)) if value is not None else None
     return int(m.group()) if m else None
+
+
+def _citation_list(raw: Any) -> list:
+    """A claim's citations; a model may write 3 or "[3][12]" instead of a list."""
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    return [raw] if isinstance(raw, dict) else re.findall(r"\d+", str(raw or ""))
 
 
 def _question_id(number: Any, questions: list[dict]) -> int | None:

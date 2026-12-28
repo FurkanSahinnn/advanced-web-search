@@ -327,6 +327,24 @@ async def test_markers_and_claims_are_cleaned(world):
     assert {c["source_id"] for cl in claims for c in cl["citations"]} <= set(refs)
 
 
+async def test_citations_that_are_not_a_list_do_not_cost_the_report(world, monkeypatch):
+    shapes = [3, "[2][5]", "999", {"n": 4}, None, True, 1.0]
+
+    async def _extract(role, messages, **kw):
+        answer = await world.chat_json(role, messages, **kw)
+        if "claims" in answer:
+            answer["claims"] = [{"text": f"Claim {i}.", "citations": c} for i, c in enumerate(shapes)]
+        return answer
+
+    monkeypatch.setattr(node["synthesizer"], "chat_json", _extract)
+    run_id = start("quick")
+    await run(run_id)
+    refs = json.loads(repositories.get_report(run_id)["ref_ids"])
+    cited = [[refs.index(c["source_id"]) + 1 for c in cl["citations"]]
+             for cl in repositories.get_claims(run_id)]
+    assert cited == [[3], [2, 5], [], [4], [], [], [1]]
+
+
 # --------------------------------------------------------------------------- #
 # Retrieval
 # --------------------------------------------------------------------------- #
