@@ -458,7 +458,7 @@ async def test_status_of_each_selection(llm, monkeypatch):
     vault.set_custom_endpoint("http://box/v1", "m1")
     assert await _status() == ("custom", "custom", None)
     vault.set_active_llm("cli", "claude", "sonnet", "high")
-    assert await _status() == ("cli", "claude", None)
+    assert await _status() == ("cli", "claude", "cli_not_installed")
     status = await provider.llm_status()
     assert status.default_model == status.effective_models.planner == "cli/claude/sonnet#high"
     vault.set_active_llm("ollama")
@@ -497,7 +497,7 @@ def test_every_cloud_provider_has_a_default_and_a_strong_model():
 
 
 # --------------------------------------------------------------------------- #
-# CLI models (until llm/agent_cli is plugged in)
+# CLI models (see test_agent_cli.py; none is installed here)
 # --------------------------------------------------------------------------- #
 
 async def test_cli_models_stop_at_the_seam_and_never_reach_litellm(openai):

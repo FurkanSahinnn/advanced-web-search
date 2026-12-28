@@ -511,6 +511,10 @@ class LLMStatus(BaseModel):
     vault_locked | no_key | endpoint_not_configured | ollama_unavailable.
     (``note`` can also be vault_locked while ``auto`` runs on a lesser backend
     because the stored cloud keys are locked.)
+
+    A pinned CLI always has mode "cli". ``note`` then holds a problem known without
+    asking the CLI: cli_not_installed | cli_unreachable | cli_signed_out |
+    cli_limit_reached | cli_error. GET /settings/cli-providers has the details.
     """
     mode: Literal["cloud", "local", "none", "custom", "cli"]
     active_provider: Optional[str] = None
@@ -520,6 +524,59 @@ class LLMStatus(BaseModel):
     cloud_providers: list[str] = Field(default_factory=list)
     ollama_available: bool = False
     ollama_models: list[str] = Field(default_factory=list)
+
+
+class CliModelInfo(BaseModel):
+    id: str  # the CLI's own model name, without a "cli/..." prefix
+    label: str
+    efforts: list[str] = Field(default_factory=list)
+    default_effort: Optional[str] = None
+    is_default: bool = False
+
+
+class CliLimit(BaseModel):
+    """One usage window of a subscription. five_hour and seven_day are the usual ids."""
+    id: str
+    label: str
+    used_percent: float
+    resets_at: Optional[str] = None
+
+
+class CliProviderStatus(BaseModel):
+    """An agent CLI installed on this computer and what its account can do now."""
+    id: Literal["claude", "codex", "opencode"]
+    label: str
+    state: Literal[
+        "checking", "not_installed", "signed_out", "ready", "limit_reached", "error",
+        "unreachable",  # the app runs in a container, the CLI (if any) on the host
+    ]
+    version: Optional[str] = None
+    path: Optional[str] = None
+    path_source: Optional[Literal["custom", "known", "path"]] = None
+    custom_path: Optional[str] = None
+    config_dir: Optional[str] = None
+    account: Optional[str] = None
+    plan: Optional[str] = None
+    models: list[CliModelInfo] = Field(default_factory=list)
+    limits: list[CliLimit] = Field(default_factory=list)
+    searched_paths: list[str] = Field(default_factory=list)
+    login_command: str
+    install_command: str
+    error: Optional[str] = None
+    checked_at: Optional[str] = None
+    # preset -> role -> full model id, ready to be saved as the model map
+    presets: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class CliProviderUpdate(BaseModel):
+    """Absent fields stay as they are; null goes back to automatic detection."""
+    path: Optional[str] = Field(default=None, max_length=4096)
+    config_dir: Optional[str] = Field(default=None, max_length=4096)
+
+
+class CliTestBody(BaseModel):
+    model: Optional[str] = None
+    effort: Optional[str] = None
 
 
 class VaultStatus(BaseModel):

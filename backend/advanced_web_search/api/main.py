@@ -25,6 +25,7 @@ from ..db import database
 from ..graph import builder, runner
 from ..graph.repo import runner as repo_runner
 from ..graph.run_manager import RunNotFoundError, RunStateError, manager
+from ..llm import agent_cli
 from ..utils import http
 from .routes_export import router as export_router
 from .routes_projects import router as projects_router
@@ -85,6 +86,10 @@ async def _lifespan(app: FastAPI):
     finally:
         await manager.shutdown()
         await builder.reset()
+        try:
+            await agent_cli.shutdown()
+        except Exception as exc:
+            log.warning("stopping the CLI processes failed: %s", exc)
         try:
             await http.close_client()
         except Exception as exc:  # e.g. a client bound to an already closed loop
