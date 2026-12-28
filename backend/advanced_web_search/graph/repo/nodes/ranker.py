@@ -13,7 +13,8 @@ import asyncio
 
 from ....db import repositories
 from ....scoring import repo_ranker
-from ...events import emit, model_load_pending
+from ...events import emit
+from ...nodes.common import ensure_models
 
 
 async def ranker(state: dict) -> dict:
@@ -37,10 +38,7 @@ async def ranker(state: dict) -> dict:
     except Exception:
         weights = None
 
-    # Surface a first-use model-load notice so a long download doesn't look frozen.
-    notice = model_load_pending("rerank")
-    if notice:
-        emit("log", search_id, node="ranker", message=notice)
+    await ensure_models(search_id, "ranker", ["rerank"])
 
     try:
         scored = await repo_ranker.score_repos(query, repos, weights=weights, mode=mode)

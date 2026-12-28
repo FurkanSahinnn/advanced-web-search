@@ -9,6 +9,7 @@ The autouse ``patch_seams`` fixture (conftest) already fakes reranker/http.
 from __future__ import annotations
 
 import importlib
+import re
 
 import pytest
 
@@ -68,16 +69,22 @@ async def _fake_fetch_readme(owner, repo_name, **kw):
 
 
 async def _fake_repo_chat_json(role, messages, **kw):
-    # Superset dict — planner/explainer/comparator each pick the keys they need.
-    return {
-        "intent": "LLM/ML tool-call & model observability/tracing",
-        "queries": ["llm observability", '"tool calling" tracing', "mlops experiment tracking"],
+    text = "\n".join(m["content"] for m in messages)
+    card = {
         "summary": "An observability tool.",
         "problem": "You can't see what the model does.",
         "how": "By instrumenting calls and logging traces.",
         "when_to_use": "When debugging agent/model behaviour.",
         "maturity": "Mature, actively maintained.",
         "why_relevant": "Directly addresses tool-call/model tracing.",
+    }
+    # Superset dict — planner/explainer/comparator each pick the keys they need.
+    return {
+        **card,
+        "cards": [{"repository": int(n), **card}
+                  for n in re.findall(r"^### REPOSITORY (\d+)", text, re.M)],
+        "intent": "LLM/ML tool-call & model observability/tracing",
+        "queries": ["llm observability", '"tool calling" tracing', "mlops experiment tracking"],
         "recommendation": "Reach for mlflow for broad tracking.",
         "best": "mlflow/mlflow",
     }

@@ -7,7 +7,7 @@ score. Weights are mode-dependent (search vs trending, which weights momentum
 up) and user-editable via ``app_settings`` (namespaced ``repo_score_weights`` /
 ``repo_trending_weights``). Relevance is the dominant signal — the cross-encoder
 rerank of the repo's name+description+README against the intent — with a
-keyword-overlap fallback when the reranker degrades to identity mode.
+keyword-overlap fallback when no reranker model is available.
 
 Never raises: any failure yields a neutral breakdown so one bad repo can't sink
 the batch.

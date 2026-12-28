@@ -23,6 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 from .. import github
 from ..config import language_name
 from ..db import repositories
+from ..graph.nodes.common import text_limit
 from ..graph.repo import runner as repo_runner
 from ..llm.errors import LLMError
 from ..llm.provider import chat
@@ -39,7 +40,8 @@ from ..models.schemas import (
     RepoSearchOut,
 )
 from ..retrieval import vector_store
-from ..utils.text import detect_language, truncate
+from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
+from ..utils.text import detect_language
 
 try:
     import orjson
@@ -51,7 +53,7 @@ except Exception:  # pragma: no cover
         return json.dumps(obj, ensure_ascii=False, default=str)
 
 _ASK_TOP_K = 6
-_ASK_CHUNK_CHARS = 900
+_ASK_CONTEXT_CHARS = 12_000
 _ASK_MAX_TOKENS = 800
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
@@ -388,39 +390,26 @@ async def ask_repo(search_id: int, body: RepoAskRequest) -> AskAnswerOut:
     lang = language_name(lang_code)
 
     try:
-        hits = await vector_store.hybrid_search(question, run_id, top_k=_ASK_TOP_K)
+        # The READMEs of all repos asked about in this search share one run.
+        rows = await asyncio.to_thread(repositories.get_sources, run_id)
+        own = [int(r["id"]) for r in rows if r.get("title") == f"{full_name} README"]
+        hits = await vector_store.hybrid_search(question, run_id, _ASK_TOP_K, own)
     except Exception:
         hits = []
 
-    order_sids: list[int] = []
-    chunks_by_sid: dict[int, list[str]] = {}
-    for h in hits or []:
-        sid = h.get("source_id")
-        if not isinstance(sid, int):
-            continue
-        if sid not in chunks_by_sid:
-            chunks_by_sid[sid] = []
-            order_sids.append(sid)
-        text = h.get("text") or ""
-        if text:
-            chunks_by_sid[sid].append(text)
-
+    context, order_sids = excerpts_by_source(
+        hits, {h["source_id"]: full_name for h in hits},
+        text_limit("repo_explainer", _ASK_CONTEXT_CHARS),
+    )
     if not order_sids:
         aid = await _persist("", [], False)
         return AskAnswerOut(id=aid, question=question, answer="", references=[], grounded=False)
 
-    n_of_source = {sid: i + 1 for i, sid in enumerate(order_sids)}
-    blocks = [
-        f"[{n_of_source[sid]}] {card.get('full_name')}\n"
-        f"{truncate(' '.join(chunks_by_sid[sid]), _ASK_CHUNK_CHARS)}"
-        for sid in order_sids
-    ]
-    context = "\n\n".join(blocks)
     system = (
         "You answer a question about a GitHub repository using ONLY the provided "
         "README excerpts. Cite factual sentences with an inline [n] marker matching "
         "the excerpts. If the excerpts don't contain the answer, say so — NEVER use "
-        "outside knowledge."
+        "outside knowledge. " + UNTRUSTED_RULE
     )
     user = (
         f"QUESTION:\n{question}\n\nREADME EXCERPTS:\n{context}\n\n"

@@ -1,7 +1,7 @@
 """
 Hybrid retrieval over indexed source chunks.
 
-Indexing builds chunks per source (title + body), persists them via the
+Indexing builds chunks per source (title, venue and year + body), persists them via the
 repositories layer (which also populates `chunks_fts` through triggers), and —
 when sqlite-vec is available — embeds each chunk and writes a row into the
 `vec_chunks` vec0 virtual table.
@@ -25,7 +25,7 @@ from ..config import get_settings
 from ..db import database as db
 from ..db import repositories
 from ..embeddings import embedder
-from ..utils.text import chunk_text
+from ..utils.text import chunk_text, join_texts
 
 log = logging.getLogger("advanced_web_search.vector_store")
 
@@ -57,99 +57,127 @@ def _sanitize_fts(query: str, *, max_terms: int = 32) -> str:
 # Indexing
 # --------------------------------------------------------------------------- #
 
-def _index_sources_sync(
-    run_id: int, sources: list[dict], contexts: dict[int, str] | None = None
-) -> int:
-    total = 0
-    vec_ok = False
+_EMBED_BATCH = 64
+
+
+def _serializer():
+    """sqlite-vec's float32 serializer, or None when vectors cannot be stored."""
+    if not db.vec_available():
+        return None
     try:
-        vec_ok = db.vec_available()
-    except Exception:
-        vec_ok = False
+        import sqlite_vec
 
-    serialize = None
-    if vec_ok:
+        return sqlite_vec.serialize_float32
+    except Exception as exc:
+        log.warning("sqlite_vec serialize unavailable; indexing lexical-only: %s", exc)
+        return None
+
+
+def metadata_prefix(src: dict) -> str:
+    """What a chunk is part of. Later chunks of a text rarely name it themselves,
+    so this goes in front of every chunk that is embedded and FTS-indexed."""
+    year = str(src.get("published_date") or "")[:4]
+    where = ", ".join(p for p in ((src.get("venue") or "").strip(), year) if p)
+    title = (src.get("title") or "").strip()
+    return f"{title} ({where})" if title and where else title or where
+
+
+def _index_sources_sync(run_id: int, source_ids: list[int]) -> int:
+    total = 0
+    pending: list[tuple[int, int, str]] = []  # (chunk_id, source_id, text) without a vector
+    serialize = _serializer()
+    for source_id in dict.fromkeys(source_ids):
         try:
-            import sqlite_vec
-
-            serialize = sqlite_vec.serialize_float32
-        except Exception as exc:
-            log.warning("sqlite_vec serialize unavailable; indexing lexical-only: %s", exc)
-            vec_ok = False
-
-    contexts = contexts or {}
-    for src in sources or []:
-        try:
-            source_id = src.get("id")
-            if source_id is None:
+            # The stored row, not the caller's copy: it has the best text of all hits.
+            src = repositories.get_source(source_id)
+            if not src:
                 continue
-            title = (src.get("title") or "").strip()
-            body = src.get("full_text") or src.get("abstract") or ""
-            text = f"{title}\n{body}".strip() if title else (body or "").strip()
-            chunks = chunk_text(text)
-            if not chunks:
-                continue
-
-            # Contextual Retrieval: prepend a per-source situating prefix so every
-            # chunk — including later ones that lost the title — carries document
-            # context into BOTH the embedding and the FTS index. The raw chunk is
-            # stored separately (raw_text) for clean display. No prefix → today's
-            # behaviour (raw_text NULL, readers COALESCE back to text).
-            ctx = contexts.get(int(source_id)) if source_id is not None else None
-            if ctx:
-                indexed = [f"{ctx}\n{ch}" for ch in chunks]
-                chunk_ids = repositories.add_chunks(int(source_id), indexed, raw_texts=chunks)
-                embed_input = indexed
+            chunks = chunk_text(join_texts(src.get("abstract"), src.get("full_text")))
+            prefix = metadata_prefix(src)
+            if not chunks and prefix:
+                chunks = [prefix]  # findable by title, though it proves nothing
+                texts = chunks
             else:
-                chunk_ids = repositories.add_chunks(int(source_id), chunks)
-                embed_input = chunks
-            total += len(chunk_ids)
-        except Exception as exc:
-            log.warning("indexing source %s failed: %s", src.get("id"), exc)
-            continue
-
-        # vector rows (best-effort, isolated from lexical success)
-        if not vec_ok or serialize is None:
-            continue
-        try:
-            vectors = None
-            # aembed in a sync context: drive a private event loop-free path
-            vectors = _embed_sync(embed_input)
-            if not vectors or len(vectors) != len(chunk_ids):
+                texts = [f"{prefix}\n{ch}".strip() for ch in chunks]
+            if not texts:
                 continue
-            with db.tx() as conn:
-                for cid, vec in zip(chunk_ids, vectors):
-                    conn.execute(
-                        "INSERT INTO vec_chunks(chunk_id, source_id, embedding) VALUES(?,?,?)",
-                        (int(cid), int(source_id), serialize([float(x) for x in vec])),
-                    )
+            ids, removed = repositories.sync_chunks(source_id, texts, chunks)
+            total += len(ids)
+            if serialize is None:
+                continue
+            if removed:
+                _delete_vectors("chunk_id", removed)
+            present = _present_vectors(ids)
+            pending += [(cid, source_id, t) for cid, t in zip(ids, texts) if cid not in present]
         except Exception as exc:
-            log.warning("vector indexing for source %s failed: %s", source_id, exc)
-            continue
+            log.warning("indexing source %s failed: %s", source_id, exc)
 
+    # Vector rows are best-effort: the chunks are searchable by words already.
+    for start in range(0, len(pending), _EMBED_BATCH):
+        batch = pending[start:start + _EMBED_BATCH]
+        try:
+            vectors = embedder.embed_texts([t for _, _, t in batch])
+            if len(vectors or []) != len(batch):
+                break  # no usable model; the next batch would not fare better
+            _store_vectors(run_id, [(c, s, serialize(v)) for (c, s, _), v in zip(batch, vectors)])
+        except Exception as exc:
+            log.warning("vector indexing failed: %s", exc)
+            break
     return total
 
 
-def _embed_sync(texts: list[str]) -> list[list[float]]:
-    """Synchronous embedding (used inside the to_thread worker)."""
-    try:
-        return embedder.embed_texts(texts)
-    except Exception as exc:
-        log.warning("embed_texts failed: %s", exc)
-        return []
+def _present_vectors(chunk_ids: list[int]) -> set[int]:
+    marks = ",".join("?" for _ in chunk_ids)
+    rows = db.get_conn().execute(
+        f"SELECT chunk_id FROM vec_chunks WHERE chunk_id IN ({marks})", tuple(chunk_ids)
+    )
+    return {int(r["chunk_id"]) for r in rows}
 
 
-async def index_sources(
-    run_id: int, sources: list[dict], contexts: dict[int, str] | None = None
-) -> int:
-    """Chunk + persist + (optionally) vector-index each source. Returns chunk count.
+def _store_vectors(run_id: int, rows: list[tuple[int, int, bytes]]) -> None:
+    def _do(conn) -> None:
+        for cid, sid, blob in rows:
+            # Another sub-question may have re-indexed the source in the meantime.
+            if not conn.execute("SELECT 1 FROM chunks WHERE id=?", (cid,)).fetchone():
+                continue
+            conn.execute("DELETE FROM vec_chunks WHERE chunk_id=?", (cid,))
+            conn.execute(
+                "INSERT INTO vec_chunks(run_id, chunk_id, source_id, embedding) VALUES(?,?,?,?)",
+                (run_id, cid, sid, blob),
+            )
 
-    ``contexts`` maps source_id -> a 1-sentence situating prefix (Contextual
-    Retrieval); when present that prefix is folded into the embedded + FTS-indexed
-    text while the raw chunk is preserved for display.
+    db.run_in_tx(_do)
+
+
+def _delete_vectors(column: str, ids: list[int]) -> int:
+    def _do(conn) -> int:
+        return sum(
+            conn.execute(f"DELETE FROM vec_chunks WHERE {column}=?", (int(i),)).rowcount
+            for i in ids
+        )
+
+    return db.run_in_tx(_do)
+
+
+def delete_run_vectors(run_ids: list[int]) -> int:
+    """Remove the vectors of deleted runs. Returns how many there were.
+
+    ``vec_chunks`` is a virtual table, so ON DELETE CASCADE does not reach it.
     """
+    if not run_ids or not db.vec_available():
+        return 0
+    return _delete_vectors("run_id", run_ids)
+
+
+async def index_sources(run_id: int, sources: list[dict]) -> int:
+    """Chunk and index stored sources (dicts with an ``id``). Returns the chunk count.
+
+    Safe to repeat: unchanged chunks are kept, missing vectors are added, and a source
+    whose text has grown is re-chunked.
+    """
+    ids = [int(s["id"]) for s in sources or [] if s.get("id") is not None]
     try:
-        return await asyncio.to_thread(_index_sources_sync, run_id, sources, contexts)
+        return await asyncio.to_thread(_index_sources_sync, run_id, ids)
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("index_sources failed: %s", exc)
         return 0
@@ -159,61 +187,45 @@ async def index_sources(
 # Search
 # --------------------------------------------------------------------------- #
 
-def _vector_search_sync(qvec: list[float], run_id: int, k: int) -> list[int]:
+def _vector_search_sync(
+    qvec: list[float], run_id: int, k: int, source_ids: list[int] | None = None
+) -> list[int]:
     """Return chunk_ids ranked best->worst from the vec KNN, scoped to run_id."""
-    try:
-        import sqlite_vec
-    except Exception:
+    serialize = _serializer()
+    if serialize is None:
         return []
+    sql = "SELECT chunk_id FROM vec_chunks WHERE run_id = ? AND embedding MATCH ? AND k = ?"
+    params: list = [run_id, serialize([float(x) for x in qvec]), int(k)]
+    if source_ids is not None:
+        sql += f" AND source_id IN ({','.join('?' for _ in source_ids)})"
+        params += source_ids
     try:
-        conn = db.get_conn()
-        rows = conn.execute(
-            "SELECT chunk_id, source_id, distance FROM vec_chunks "
-            "WHERE embedding MATCH ? AND k = ?",
-            (sqlite_vec.serialize_float32([float(x) for x in qvec]), int(k)),
-        ).fetchall()
+        rows = db.get_conn().execute(sql + " ORDER BY distance", tuple(params)).fetchall()
     except Exception as exc:
         log.warning("vector KNN failed: %s", exc)
         return []
-
-    if not rows:
-        return []
-
-    # keep only chunks whose source belongs to this run
-    try:
-        source_ids = {int(r["source_id"]) for r in rows}
-        placeholders = ",".join("?" for _ in source_ids)
-        valid = {
-            int(r["id"])
-            for r in conn.execute(
-                f"SELECT id FROM sources WHERE run_id=? AND id IN ({placeholders})",
-                (run_id, *source_ids),
-            ).fetchall()
-        }
-    except Exception as exc:
-        log.warning("vector run-scope filter failed: %s", exc)
-        return []
-
-    ranked: list[int] = []
-    # rows already ordered by distance asc (closest first) from sqlite-vec
-    for r in rows:
-        if int(r["source_id"]) in valid:
-            ranked.append(int(r["chunk_id"]))
-    return ranked
+    return [int(r["chunk_id"]) for r in rows]
 
 
-def _lexical_search_sync(match: str, run_id: int, limit: int) -> list[int]:
+def _lexical_search_sync(
+    match: str, run_id: int, limit: int, source_ids: list[int] | None = None
+) -> list[int]:
     """Return chunk_ids ranked best->worst from BM25, scoped to run_id."""
     if not match:
         return []
+    params: list = [match, run_id]
+    scope = ""
+    if source_ids is not None:
+        scope = f"AND s.id IN ({','.join('?' for _ in source_ids)}) "
+        params += source_ids
     try:
         conn = db.get_conn()
         rows = conn.execute(
             "SELECT c.id AS chunk_id, c.source_id AS source_id, bm25(chunks_fts) AS rank "
             "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
             "JOIN sources s ON s.id = c.source_id "
-            "WHERE chunks_fts MATCH ? AND s.run_id = ? ORDER BY rank LIMIT ?",
-            (match, run_id, int(limit)),
+            f"WHERE chunks_fts MATCH ? AND s.run_id = ? {scope}ORDER BY rank LIMIT ?",
+            (*params, int(limit)),
         ).fetchall()
     except Exception as exc:
         log.warning("lexical search failed: %s", exc)
@@ -252,7 +264,10 @@ def _rrf_fuse(rankings: list[list[int]], k: int) -> dict[int, float]:
     return scores
 
 
-def _hybrid_search_sync(query: str, run_id: int, top_k: int, qvec: list[float]) -> list[dict]:
+def _hybrid_search_sync(
+    query: str, run_id: int, top_k: int, qvec: list[float],
+    source_ids: list[int] | None = None,
+) -> list[dict]:
     try:
         settings = get_settings()
         rrf_k = int(settings.rrf_k)
@@ -268,13 +283,13 @@ def _hybrid_search_sync(query: str, run_id: int, top_k: int, qvec: list[float]) 
     except Exception:
         vec_ok = False
     if vec_ok and qvec:
-        vec_ranking = _vector_search_sync(qvec, run_id, k=max(top_k * 5, top_k))
+        vec_ranking = _vector_search_sync(qvec, run_id, top_k * 5, source_ids)
         if vec_ranking:
             rankings.append(vec_ranking)
 
     # (b) lexical
     match = _sanitize_fts(query)
-    lex_ranking = _lexical_search_sync(match, run_id, limit=max(top_k * 5, top_k))
+    lex_ranking = _lexical_search_sync(match, run_id, top_k * 5, source_ids)
     if lex_ranking:
         rankings.append(lex_ranking)
 
@@ -302,8 +317,15 @@ def _hybrid_search_sync(query: str, run_id: int, top_k: int, qvec: list[float]) 
     return out
 
 
-async def hybrid_search(query: str, run_id: int, top_k: int = 12) -> list[dict]:
-    """RRF-fuse vector + lexical retrieval. Returns [{chunk_id, source_id, text, score}]."""
+async def hybrid_search(
+    query: str, run_id: int, top_k: int = 12, source_ids: list[int] | None = None
+) -> list[dict]:
+    """RRF-fuse vector + lexical retrieval. Returns [{chunk_id, source_id, text, score}].
+
+    ``source_ids`` limits the search to these sources; None means the whole run.
+    """
+    if source_ids is not None and not source_ids:
+        return []
     try:
         qvec: list[float] = []
         try:
@@ -312,7 +334,7 @@ async def hybrid_search(query: str, run_id: int, top_k: int = 12) -> list[dict]:
         except Exception as exc:
             log.warning("query embedding failed; lexical-only: %s", exc)
             qvec = []
-        return await asyncio.to_thread(_hybrid_search_sync, query, run_id, top_k, qvec)
+        return await asyncio.to_thread(_hybrid_search_sync, query, run_id, top_k, qvec, source_ids)
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("hybrid_search failed: %s", exc)
         return []

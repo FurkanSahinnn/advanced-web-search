@@ -14,6 +14,7 @@ freshly-built graph bound to that test's event loop.
 from __future__ import annotations
 
 import os
+import re
 import socket
 import tempfile
 import uuid
@@ -200,21 +201,27 @@ def _messages_text(messages) -> str:
 async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, retries=2):
     text = _messages_text(messages)
 
-    # Verifier entailment judge: {"verdict": ..., "quote": ...}
-    if "SOURCE PASSAGE" in text or "supports a CLAIM" in text:
-        return {"verdict": "supported", "quote": "a short backing quote"}
+    # Verifier entailment judge: one result per item id
+    if "supports a CLAIM" in text:
+        return {"results": [
+            {"id": pid, "verdict": "supported", "quote": "a short backing quote"}
+            for pid in re.findall(r"^(p\d+)$", text, re.M)
+        ]}
 
     # Synthesizer Self-Refine critique: {"issues": [...]} — return none so the
     # deterministic test report is never rewritten by the revise pass.
     if "Critique the DRAFT" in text:
         return {"issues": []}
 
-    # Researcher query-expansion: {"queries":[...]}
-    if "ALTERNATIVE search queries" in text or '"queries"' in text and "translation" in text:
-        return {"queries": ["alt query one", "alt query two"]}
+    # Researcher query-expansion: one result per numbered question
+    if "ALTERNATIVE search queries" in text:
+        return {"results": [
+            {"question": int(n), "queries": [f"alt query one ({n})", f"alt query two ({n})"]}
+            for n in re.findall(r"^(\d+)\. \(language=", text, re.M)
+        ]}
 
     # Gap follow-up proposal: {"queries":[{question,parent_id,perspective}]}
-    if "UNDER-COVERED SUB-QUESTIONS" in text or "follow-up sub-questions" in text:
+    if "UNDER-COVERED SUB-QUESTIONS" in text:
         return {"queries": [
             {"question": "Follow-up gap sub-question A?", "parent_id": None,
              "perspective": "gap follow-up"},
@@ -225,20 +232,23 @@ async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, r
     # Gap dynamic outline revision: {"add":[{question,perspective}]} — return no
     # new angles so the deterministic subtopic tree stays stable (the real
     # parse/dedup path is still exercised).
-    if "OVERLOOKED" in text or "RESEARCH GOAL" in text:
+    if "OVERLOOKED" in text:
         return {"add": []}
 
-    # Synthesizer claim extraction: array of {text, subtopic_id, citations:[{n,stance}]}
-    if "extract the key factual claims" in text or "atomic factual claims" in text:
-        return [
+    # Synthesizer extraction: claims with citations + consensus summaries
+    if "extract the key factual claims" in text:
+        return {"summaries": {
+            code: {"consensus": "The sources agree [1].", "disagreements": "They differ on details [2]."}
+            for code in re.findall(r'"(\w\w)": \{"consensus"', text)
+        }, "claims": [
             {"text": "The first key finding is well supported.",
-             "subtopic_id": None,
+             "question": 1,
              "citations": [{"n": 1, "stance": "supporting"},
                            {"n": 2, "stance": "supporting"}]},
             {"text": "A second finding holds across sources.",
-             "subtopic_id": None,
+             "question": None,
              "citations": [{"n": 2, "stance": "neutral"}]},
-        ]
+        ]}
 
     # Moderator gap pass: 1-2 additional angles
     if "under-covered angles" in text or "ADDITIONAL under-covered" in text:
@@ -332,6 +342,10 @@ async def _fake_lookup_oa(doi):
     return None
 
 
+async def _fake_check_link(url):
+    return "alive"
+
+
 async def _fake_check_url_alive(url):
     return (True, 200)
 
@@ -392,7 +406,7 @@ def patch_seams(monkeypatch):
       * embedder.* and reranker.*                (used by vector_store + scoring)
       * researcher.fetch_text                    (`from ...utils.http import fetch_text`)
       * fulltext.fetch_text / fetch_bytes / unpaywall.lookup_oa  (DOI + OA lookups)
-      * verifier.check_url_alive                 (`from ...utils.http import check_url_alive`)
+      * verifier.check_link                      (`from ...utils.http import check_link`)
     """
     import importlib
 
@@ -440,11 +454,14 @@ def patch_seams(monkeypatch):
     monkeypatch.setattr(embedder, "aembed_query", _fake_aembed_query)
     monkeypatch.setattr(reranker, "rerank", _fake_rerank)
     monkeypatch.setattr(reranker, "arerank", _fake_arerank)
+    for module in (embedder, reranker):
+        monkeypatch.setattr(module, "is_loaded", lambda: True)
+        monkeypatch.setattr(module, "load", lambda: True)
 
     # HTTP
     monkeypatch.setattr(researcher_node, "fetch_text", _fake_fetch_text)
     monkeypatch.setattr(verifier_node, "fetch_text", _fake_fetch_text)
-    monkeypatch.setattr(verifier_node, "check_url_alive", _fake_check_url_alive)
+    monkeypatch.setattr(verifier_node, "check_link", _fake_check_link)
     monkeypatch.setattr(fulltext, "fetch_text", _fake_fetch_text)
     monkeypatch.setattr(fulltext, "fetch_bytes", _fake_fetch_bytes)
     monkeypatch.setattr(fulltext.unpaywall, "lookup_oa", _fake_lookup_oa)

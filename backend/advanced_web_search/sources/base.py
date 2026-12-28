@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import abc
 import dataclasses
+import html
 import re
 import time
 from datetime import date
 from typing import Literal, Optional
+
+from ..utils.text import clean_text
 
 SourceKind = Literal["web", "academic", "preprint", "dataset", "code"]
 ProviderKind = Literal["web", "academic"]
@@ -156,6 +159,33 @@ def canonical_id(*, doi: Optional[str] = None, arxiv_id: Optional[str] = None,
     if nu:
         return f"url:{nu}"
     return "url:unknown"
+
+
+# --------------------------------------------------------------------------- #
+# Payload helpers shared by the connectors
+# --------------------------------------------------------------------------- #
+
+_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>")
+
+
+def plain_text(value: Optional[str]) -> Optional[str]:
+    """Text of a field that may carry HTML/JATS tags and entities; None if empty."""
+    if not isinstance(value, str) or not value:
+        return None
+    # Unescape between the two passes: some APIs send "&lt;p&gt;".
+    text = _TAG_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", value)))
+    return clean_text(text) or None
+
+
+def bare_doi(value: Optional[str]) -> Optional[str]:
+    """A provider's DOI field without its resolver prefix."""
+    return re.sub(r"^\s*(?:https?://(?:dx\.)?doi\.org/|doi:)", "", value or "", flags=re.I).strip() or None
+
+
+def iso_date(value: Optional[object]) -> Optional[str]:
+    """The leading YYYY, YYYY-MM or YYYY-MM-DD of a provider's date, else None."""
+    m = re.match(r"\s*(\d{4})(?:[-/](\d{2})(?:[-/](\d{2}))?)?(?!\d)", str(value or ""))
+    return "-".join(p for p in m.groups() if p) if m else None
 
 
 # --------------------------------------------------------------------------- #

@@ -1,113 +1,102 @@
-import { useState } from "react";
-import { Check, Github, Save, Trash2 } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { useLang } from "../lib/i18n";
+import { useSettings } from "../lib/settings-store";
 import type { SettingsOut } from "../lib/types";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Field } from "./ui/field";
+import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { Group, InlineResult, useAction } from "./settings/shared";
 
 /**
  * GitHub token for repo discovery. Stored in the encrypted vault under the
  * non-cloud name "github" (validation skipped). Works keyless too — this only
  * raises GitHub's rate limits. Requires an unlocked vault to store.
  */
-export function GithubTokenCard({
-  settings,
-  t,
-  onChanged,
-}: {
-  settings: SettingsOut;
-  t: (k: string) => string;
-  onChanged: () => void;
-}) {
+export function GithubTokenCard({ settings }: { settings: SettingsOut }) {
+  const { t } = useLang();
+  const { reload } = useSettings();
   const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const unlocked = settings.vault?.unlocked;
+  const { busy, error, run } = useAction();
+  const { unlocked, configured } = settings.vault;
 
-  const save = async () => {
-    if (!token.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    return run(async () => {
       const r = await api.setProviderKey("github", token.trim(), false);
-      if (!r.ok) setError(r.error || t("common.error"));
-      else {
-        setToken("");
-        onChanged();
-      }
-    } catch {
-      setError(t("common.error"));
-    } finally {
-      setBusy(false);
-    }
+      if (!r.ok) throw new Error(r.error || t("common.error"));
+      setToken("");
+      await reload();
+    });
   };
 
-  const remove = async () => {
-    setBusy(true);
-    await api.deleteProviderKey("github").catch(() => {});
-    setBusy(false);
-    onChanged();
-  };
+  const remove = () =>
+    run(async () => {
+      const r = await api.deleteProviderKey("github");
+      if (!r.ok) throw new Error(r.error || t("common.error"));
+      await reload();
+    });
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Github size={16} />
-          {t("repo.tokenLabel")}
-          {settings.github_key_set && (
-            <Badge variant="good" className="gap-1">
-              <Check size={11} />
-            </Badge>
+    <Group
+      title={t("repo.tokenLabel")}
+      description={t("repo.tokenHint")}
+      aside={
+        settings.github_key_set && (
+          <Badge variant="good">{t("settings.stored")}</Badge>
+        )
+      }
+    >
+      <form onSubmit={save} className="space-y-3">
+        <Field
+          label={t("repo.token")}
+          hint={
+            unlocked ? undefined : (
+              <>
+                {t(configured ? "vault.neededLocked" : "vault.neededForKey")}{" "}
+                <Link
+                  to="/settings/providers?id=vault"
+                  className="font-medium text-[var(--color-accent-text)] underline underline-offset-2"
+                >
+                  {t("vault.open")}
+                </Link>
+              </>
+            )
+          }
+        >
+          {(props) => (
+            <Input
+              {...props}
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="ghp_…"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={!unlocked}
+            />
           )}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-2">
-        <p className="text-xs text-[var(--color-muted)]">{t("repo.tokenHint")}</p>
-        <div className="flex items-center gap-1.5">
-          <Input
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && save()}
-            placeholder="ghp_…"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            disabled={!unlocked}
-          />
+        </Field>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
-            size="icon"
-            onClick={save}
+            size="sm"
+            type="submit"
             disabled={busy || !unlocked || !token.trim()}
-            title="Save"
           >
-            {busy ? <Spinner size={15} /> : <Save size={15} />}
+            {busy && <Spinner size={13} className="text-current" />}
+            {t("settings.save")}
           </Button>
-          {settings.github_key_set && (
-            <Button
-              size="icon"
-              variant="outline"
-              onClick={remove}
-              disabled={busy || !unlocked}
-              title={t("repo.delete")}
-            >
-              <Trash2 size={15} />
+          {settings.github_key_set && unlocked && (
+            <Button size="sm" variant="ghost" onClick={remove} disabled={busy}>
+              {t("repo.tokenRemove")}
             </Button>
           )}
         </div>
-        {!unlocked && (
-          <p className="text-xs text-[var(--color-warn)]">
-            {t("settings.vaultLocked")}
-          </p>
-        )}
-        {error && (
-          <p className="text-xs text-[var(--color-danger)]">{error}</p>
-        )}
-      </CardContent>
-    </Card>
+        {error && <InlineResult ok={false} text={error} />}
+      </form>
+    </Group>
   );
 }

@@ -12,6 +12,8 @@ should call DB work from async code via `asyncio.to_thread(...)`.
 
 from __future__ import annotations
 
+import logging
+import re
 import sqlite3
 import threading
 import time
@@ -238,8 +240,6 @@ def _load_sqlite_vec(conn: sqlite3.Connection) -> bool:
         return True
     except Exception as exc:  # pragma: no cover - environment dependent
         # Vector search degrades to FTS-only; never fatal.
-        import logging
-
         logging.getLogger("advanced_web_search.db").warning("sqlite-vec unavailable: %s", exc)
         return False
 
@@ -378,7 +378,15 @@ def init_db() -> "_SerializedConnection":
 
         # 3) vector table (only if the extension loaded)
         if _vec_available:
-            conn.executescript(_VEC_DDL.format(dim=settings.embed_dim))
+            try:
+                _ensure_vec_table(conn, settings.embed_dim)
+            except Exception as exc:
+                # Rolled back, so the stored vectors are intact and the next start
+                # tries again. Search is lexical-only until then.
+                logging.getLogger("advanced_web_search.db").warning(
+                    "vector table setup failed, vector search is off: %s", exc
+                )
+                _vec_available = False
 
         conn.commit()
         _conn = _SerializedConnection(conn)
@@ -411,11 +419,55 @@ CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
 END;
 """
 
-# vec0 virtual table keyed by chunks.id (rowid). `dim` filled from settings.
+# vec0 virtual table keyed by chunks.id. `run_id` is the partition key, so a
+# search reads (and ranks) the vectors of one run only. Space is allocated per
+# partition in blocks of `chunk_size` vectors; the default of 1024 would take
+# ~4 MB for every small run.
 _VEC_DDL = """
 CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+    run_id INTEGER PARTITION KEY,
     chunk_id INTEGER PRIMARY KEY,
     source_id INTEGER,
-    embedding FLOAT[{dim}]
-);
+    embedding FLOAT[{dim}],
+    chunk_size=256
+)
 """
+
+
+def _ensure_vec_table(conn: sqlite3.Connection, dim: int) -> None:
+    """Create ``vec_chunks``, or rebuild a table from before the run_id partition.
+
+    The rebuild keeps the vectors (re-embedding would take hours) and drops those
+    whose chunk no longer exists.
+    """
+    def _ddl() -> str:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
+        return row[0] if row else ""
+
+    if not _ddl():
+        conn.execute(_VEC_DDL.format(dim=dim))
+        return
+    if "partition key" in _ddl().lower():
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ddl = _ddl()  # another process may have been faster
+        if "partition key" not in ddl.lower():
+            stored_dim = re.search(r"float\[(\d+)\]", ddl, re.I)
+            conn.execute(
+                "CREATE TABLE vec_chunks_migration AS "
+                "SELECT s.run_id, v.chunk_id, v.source_id, v.embedding FROM vec_chunks v "
+                "JOIN chunks c ON c.id = v.chunk_id JOIN sources s ON s.id = c.source_id"
+            )
+            conn.execute("DROP TABLE vec_chunks")
+            conn.execute(_VEC_DDL.format(dim=stored_dim.group(1) if stored_dim else dim))
+            conn.execute(
+                "INSERT INTO vec_chunks(run_id, chunk_id, source_id, embedding) "
+                "SELECT run_id, chunk_id, source_id, embedding FROM vec_chunks_migration "
+                "ORDER BY run_id"
+            )
+            conn.execute("DROP TABLE vec_chunks_migration")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise

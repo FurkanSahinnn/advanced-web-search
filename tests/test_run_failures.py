@@ -156,7 +156,7 @@ async def test_a_failed_rewrite_keeps_the_previous_report(fresh_env, monkeypatch
     out = await node["synthesizer"].synthesizer({
         "run_id": 1, "root_query": "q", "report_languages": ["en"], "report_markdown": "earlier",
     })
-    assert list(out) == ["errors"] and "Too slow" in out["errors"][0]
+    assert set(out) == {"errors", "llm_calls"} and "Too slow" in out["errors"][0]
 
 
 async def test_unexpected_errors_are_stored_without_secrets(start, monkeypatch):

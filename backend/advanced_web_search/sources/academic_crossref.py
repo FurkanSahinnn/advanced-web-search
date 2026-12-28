@@ -2,22 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from datetime import date
 from typing import Optional
 
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
-
-_JATS_TAG = re.compile(r"<[^>]+>")
-
-
-def _strip_jats(text: Optional[str]) -> Optional[str]:
-    if not text:
-        return None
-    return clean_text(_JATS_TAG.sub(" ", text)) or None
+from .base import SourceCandidate, SourceProvider, plain_text
 
 
 class CrossrefProvider(SourceProvider):
@@ -39,7 +30,8 @@ class CrossrefProvider(SourceProvider):
         params = {
             "query": query,
             "rows": limit,
-            "select": "DOI,title,author,container-title,issued,abstract,is-referenced-by-count,URL",
+            "select": "DOI,title,subtitle,author,container-title,issued,abstract,type,link,"
+                      "is-referenced-by-count,URL",
         }
         email = get_settings().contact_email
         if email:
@@ -66,18 +58,22 @@ class CrossrefProvider(SourceProvider):
     def _map(self, it: dict) -> Optional[SourceCandidate]:
         doi = it.get("DOI")
         titles = it.get("title") or []
-        title = clean_text(titles[0]) if titles else None
+        title = plain_text(titles[0]) if titles else None
+        subtitles = it.get("subtitle") or []
+        subtitle = plain_text(subtitles[0]) if subtitles else None
+        if title and subtitle and subtitle.lower() not in title.lower():
+            title = f"{title}: {subtitle}"
 
         authors: list[str] = []
         for a in it.get("author") or []:
             name = " ".join(
                 p for p in (a.get("given"), a.get("family")) if p
-            ).strip()
+            ).strip() or clean_text(a.get("name"))  # organisations have only a name
             if name:
                 authors.append(name)
 
         containers = it.get("container-title") or []
-        venue = clean_text(containers[0]) if containers else None
+        venue = plain_text(containers[0]) if containers else None
 
         published_date = self._date_from_issued(it.get("issued"))
 
@@ -85,16 +81,21 @@ class CrossrefProvider(SourceProvider):
         title = title or url
         if not url:
             return None
+        pdf_url = next(
+            (link.get("URL") for link in it.get("link") or []
+             if link.get("content-type") == "application/pdf" and link.get("URL")), None,
+        )
 
         cand = SourceCandidate(
             title=title,
             url=url,
             provider=self.name,
-            kind="academic",
+            kind="preprint" if it.get("type") == "posted-content" else "academic",
             authors=authors,
             venue=venue,
             published_date=published_date,
-            abstract=_strip_jats(it.get("abstract")),
+            abstract=plain_text(it.get("abstract")),
+            pdf_url=pdf_url,
             doi=doi,
             cited_by_count=it.get("is-referenced-by-count"),
             raw=dict(it),

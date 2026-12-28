@@ -1,10 +1,11 @@
 """
 Researcher node — parallel retrieval per leaf subtopic.
 
-For each leaf sub-question selected for THIS round it fans out across web +
-academic providers, optionally expanding the query (bilingual/paraphrase),
-dedups, caps to a budget, fetches full text for the top web hits, persists each
-source, indexes them into the vector store, and marks the subtopic done.
+One LLM call expands the sub-questions selected for THIS round into alternative
+search queries (bilingual/paraphrase). For each sub-question the node then fans out
+across web + academic providers, dedups, caps to a budget, fetches full text for the
+top hits (once per run, also when several sub-questions find the same source),
+persists each source, indexes them into the vector store, and marks the subtopic done.
 
 Round awareness:
   * round 1   -> all approved leaf subtopics (the original behaviour).
@@ -21,8 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 
-from ...config import depth_preset, get_settings
+from ...config import get_settings
 from ...db import repositories
 from ...embeddings import reranker
 from ...llm.errors import reraise_blocking
@@ -30,18 +32,22 @@ from ...llm.provider import chat_json
 from ...retrieval import vector_store
 from ...retrieval.dedup import dedup_candidates
 from ...sources import fulltext, registry
+from ...utils.aio import gather_limited
 from ...utils.http import fetch_text
 from ...utils.text import detect_language, extract_main_text, truncate
-from ..events import emit, model_load_pending, warn_llm
+from ..events import emit, warn_llm
+from .common import CallBudget, as_list, ensure_models, is_local, traced
 
 _FULLTEXT_WEB_LIMIT = 6
 _FULLTEXT_CHARS = 6000
 _FULLTEXT_ACADEMIC_LIMIT = 4
 _FULLTEXT_ACADEMIC_CHARS = 8000
 _FULLTEXT_MIN_LEN = 400  # candidates with shorter full_text are eligible for enrichment
-# Contextual Retrieval: cap how many sources are sent to the (single batched)
-# context LLM call per subtopic; the rest fall back to a free metadata prefix.
-_MAX_CONTEXTUALIZE = 20
+_FULLTEXT_CONCURRENCY = 8  # pages fetched at a time, over all sub-questions
+_SEARCH_CONCURRENCY = 4  # sub-questions researched at a time
+# Sub-questions expanded per LLM call. A small local model loses track of long lists.
+_EXPAND_BATCH = 40
+_EXPAND_BATCH_LOCAL = 5
 
 # State-only body cap. `full_text` (6-8 KB) and `raw` (the full provider JSON,
 # often tens of KB) are only needed for DB persistence + vector indexing — both
@@ -66,165 +72,151 @@ def _leaves(approved: list[dict]) -> list[dict]:
 
 
 async def expand_queries(
-    question: str,
+    questions: list[str],
     language: str,
     n: int,
     bilingual: bool,
-    model_role: str = "moderator",
-    hint: str | None = None,
-) -> list[str]:
-    """Return [question] plus up to n-1 query variants (multi-query expansion).
+    hints: list[str] | None = None,
+    *,
+    budget: CallBudget,
+) -> list[list[str]]:
+    """Search queries for every question: the question itself plus up to n-1 variants.
 
-    The variants always include close paraphrases plus ONE "step-back" broader
-    query (the abstraction the question is an instance of), which widens recall;
-    when ``bilingual`` is on they additionally include a faithful translation
-    into the OTHER language (tr<->en, detected from the question). Searching each
-    variant and indexing the union feeds the existing RRF hybrid retrieval a
-    richer chunk corpus. Implemented via a single chat_json call; on a failure
-    that does not block the run, returns just ``[question]``. Deduped and capped
-    to ``n``.
+    The variants include close paraphrases plus ONE "step-back" broader query (the
+    abstraction the question is an instance of), which widens recall; when
+    ``bilingual`` is on they additionally include a faithful translation into English
+    (Turkish for an English question). ``hints[i]`` says what evidence an earlier
+    verification found missing for question i, and steers its variants.
+
+    All questions go into one LLM call (a few for a local model). A question the model
+    skipped, and every question when the call fails, is searched as it is.
     """
-    base = (question or "").strip()
-    if not base:
-        return []
-    try:
-        n = int(n)
-    except Exception:
-        n = 1
-    if n <= 1:
-        return [base]
-
-    try:
-        lang = language if language in ("tr", "en") else detect_language(base)
-    except Exception:
-        lang = "en"
-    other = "en" if lang == "tr" else "tr"
-
-    system = (
-        "You expand a search sub-question into a few alternative search queries "
-        "for a research engine. Keep them faithful to the original intent."
-    )
-    translate_line = (
-        f"- exactly one faithful translation into '{other}',\n" if bilingual else ""
-    )
-    # Reflexion hint: when a prior verification pass found the cited sources did
-    # not support a claim, bias the re-research variants toward the missing
-    # evidence (the bare question still anchors reranking — see the caller).
-    focus_line = f"\nFOCUS the queries on finding: {hint}\n" if hint else ""
-    user = (
-        f"ORIGINAL QUESTION (language={lang}):\n{base}\n"
-        f"{focus_line}\n"
-        f"Produce up to {max(1, n - 1)} ALTERNATIVE search queries:\n"
-        f"{translate_line}"
-        "- one 'step-back' broader query: the more general topic this question is "
-        "an instance of (widens recall),\n"
-        "- one or more close paraphrases in the original language.\n\n"
-        'Return ONLY JSON: {"queries": [str, ...]}. No prose, no code fences.'
-    )
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-    try:
-        raw = await chat_json(model_role, messages)
-    except Exception as exc:
-        reraise_blocking(exc)
-        warn_llm(exc, node="researcher")
-        return [base]
-
-    variants: list[str] = []
-    if isinstance(raw, dict):
-        q = raw.get("queries")
-        if isinstance(q, list):
-            variants = [str(x).strip() for x in q if str(x or "").strip()]
-    elif isinstance(raw, list):
-        variants = [str(x).strip() for x in raw if str(x or "").strip()]
-
-    # dedup (case-insensitive), keep original first, cap to n
-    out: list[str] = [base]
-    seen = {base.lower()}
-    for v in variants:
-        key = v.lower()
-        if key and key not in seen:
-            out.append(v)
-            seen.add(key)
-        if len(out) >= n:
+    hints = hints or [""] * len(questions)
+    out = [[q] for q in questions]
+    size = _EXPAND_BATCH_LOCAL if is_local("moderator") else _EXPAND_BATCH
+    for start in range(0, len(questions), size):
+        if n <= 1 or not budget.allow():
             break
-    return out[:n] or [base]
-
-
-def _metadata_context(s: dict) -> str:
-    """Free, LLM-less situating line for a source (title + venue/year)."""
-    title = str(s.get("title") or "").strip()
-    if not title:
-        return ""
-    bits = []
-    venue = str(s.get("venue") or s.get("provider") or "").strip()
-    year = str(s.get("published_date") or "")[:4]
-    if venue:
-        bits.append(venue)
-    if year and year.isdigit():
-        bits.append(year)
-    meta = f" ({', '.join(bits)})" if bits else ""
-    return truncate(f"{title}{meta}".strip(), 200)
-
-
-async def _build_source_contexts(sources: list[dict], language: str) -> dict[int, str]:
-    """Contextual Retrieval prefixes: {source_id -> one situating sentence}.
-
-    Every source starts with a free metadata line; the strongest
-    ``_MAX_CONTEXTUALIZE`` are then enriched with an LLM-written one-liner via a
-    SINGLE batched ``chat_json`` call (cheap — one call per subtopic, not one per
-    chunk). A failure that does not block the run leaves the metadata in place.
-    """
-    out: dict[int, str] = {}
-    for s in sources:
-        sid = s.get("id")
-        if isinstance(sid, int):
-            meta = _metadata_context(s)
-            if meta:
-                out[sid] = meta
-
-    targets = [s for s in sources if isinstance(s.get("id"), int)][:_MAX_CONTEXTUALIZE]
-    if not targets:
-        return out
-
-    listing = "\n".join(
-        f"{i + 1}. {truncate(str(s.get('title') or '(untitled)'), 120)} — "
-        f"{truncate(str(s.get('abstract') or s.get('full_text') or ''), 220)}"
-        for i, s in enumerate(targets)
-    )
-    system = (
-        "You situate research sources. For each source you write ONE short, "
-        "factual sentence describing what it is about, so a snippet pulled from it "
-        "keeps its context. No preamble, no opinions."
-    )
-    user = (
-        f"SOURCES TO SITUATE (numbered):\n{listing}\n\n"
-        f"Return ONE situating sentence per source, in the SAME order. Reply in "
-        f"LANGUAGE: {language}.\n"
-        'Return ONLY JSON: {"contexts": [str, ...]} with exactly one string per '
-        "numbered source. JSON only, no prose, no code fences."
-    )
-    try:
-        raw = await chat_json("moderator", [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ])
-    except Exception as exc:
-        reraise_blocking(exc)
-        warn_llm(exc, node="researcher")
-        return out
-    items = raw.get("contexts") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
-    if isinstance(items, list):
-        for i, s in enumerate(targets):
-            if i < len(items):
-                c = str(items[i] or "").strip()
-                if c:
-                    out[s["id"]] = truncate(c, 300)
+        batch = range(start, min(start + size, len(questions)))
+        raw = await _expand_batch(
+            [questions[i] for i in batch], language, n, bilingual, [hints[i] for i in batch]
+        )
+        for i, variants in zip(batch, raw):
+            seen = {questions[i].lower()}
+            for v in variants:
+                if v.lower() not in seen and len(out[i]) < n:
+                    seen.add(v.lower())
+                    out[i].append(v)
     return out
 
 
+async def _expand_batch(
+    questions: list[str], language: str, n: int, bilingual: bool, hints: list[str]
+) -> list[list[str]]:
+    def _lang(q: str) -> str:
+        return language if language and language != "auto" else detect_language(q)
+
+    listing = "\n".join(
+        f"{i}. (language={_lang(q)}) {q}" + (f"\n   FOCUS on finding: {hint}" if hint else "")
+        for i, (q, hint) in enumerate(zip(questions, hints), 1)
+    )
+    translate_line = (
+        "- exactly one faithful translation into English (for an English question: into Turkish),\n"
+        if bilingual else ""
+    )
+    messages = [
+        {"role": "system", "content": (
+            "You expand research questions into alternative search queries for a search "
+            "engine. Keep them faithful to the original intent. Output strict JSON only."
+        )},
+        {"role": "user", "content": (
+            f"QUESTIONS:\n{listing}\n\n"
+            f"For EACH question write up to {max(1, n - 1)} ALTERNATIVE search queries:\n"
+            f"{translate_line}"
+            "- one 'step-back' broader query: the more general topic the question is an "
+            "instance of (widens recall),\n"
+            "- one or more close paraphrases in the language of the question.\n\n"
+            'Return ONLY JSON: {"results": [{"question": <number>, "queries": [str, ...]}]} '
+            f"with one entry per question, {len(questions)} in total. No prose, no code fences."
+        )},
+    ]
+    try:
+        raw = await chat_json("moderator", messages)
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="researcher")
+        return [[] for _ in questions]
+
+    found: dict[int, list[str]] = {}
+    if isinstance(raw, dict) and not as_list(raw, "results", "questions", "items", "queries"):
+        entries: list = [{"question": k, "queries": v} for k, v in raw.items()]  # {"1": [...]}
+    else:
+        entries = as_list(raw, "results", "questions", "items", "queries")
+    if len(questions) == 1 and all(isinstance(e, str) for e in entries):
+        entries = [{"question": 1, "queries": entries}]
+    for e in entries:
+        number = re.search(r"\d+", str(e.get("question"))) if isinstance(e, dict) else None
+        if number and isinstance(e.get("queries"), list):
+            texts = [str(q).strip() for q in e["queries"] if isinstance(q, str) and q.strip()]
+            found.setdefault(int(number.group()), []).extend(texts)
+    return [found.get(i, []) for i in range(1, len(questions) + 1)]
+
+
+class _FullTexts:
+    """Full texts of a run's sources, fetched once and shared by all sub-questions."""
+
+    def __init__(self, run_id: int, known: dict[str, str]) -> None:
+        self._run_id = run_id
+        self._known = known
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._sem = asyncio.Semaphore(_FULLTEXT_CONCURRENCY)
+
+    async def fill(self, cands: list) -> None:
+        """Set ``full_text`` on the top candidates that lack it. Never raises."""
+        web = academic = 0
+        waiting = []
+        for cand in cands:
+            key = cand.canonical_id or cand.url
+            is_web = cand.kind == "web"
+            if not is_web and cand.kind not in ("academic", "preprint"):
+                continue
+            if len(cand.full_text or "") >= _FULLTEXT_MIN_LEN:
+                continue
+            if key in self._known:
+                cand.full_text = self._known[key]
+                continue
+            if key not in self._tasks:
+                if (web if is_web else academic) >= (
+                    _FULLTEXT_WEB_LIMIT if is_web else _FULLTEXT_ACADEMIC_LIMIT
+                ):
+                    continue
+                web, academic = web + is_web, academic + (not is_web)
+                self._tasks[key] = asyncio.ensure_future(self._fetch(cand))
+            waiting.append((cand, self._tasks[key]))
+        texts = await asyncio.gather(*(t for _, t in waiting), return_exceptions=True)
+        for (cand, _), text in zip(waiting, texts):
+            if isinstance(text, str):
+                cand.full_text = text
+
+    async def _fetch(self, cand) -> str | None:
+        async with self._sem:
+            if cand.kind == "web":
+                emit("log", self._run_id, node="researcher", message=f"GET {cand.url}")
+                html = await fetch_text(cand.url)
+                text = await asyncio.to_thread(extract_main_text, html, cand.url) if html else ""
+                text = truncate(text, _FULLTEXT_CHARS)
+            else:
+                text = await fulltext.resolve_fulltext(
+                    dataclasses.asdict(cand), max_chars=_FULLTEXT_ACADEMIC_CHARS
+                )
+        ok = bool(text and len(text) > 200)
+        name = str(cand.doi or cand.url or cand.canonical_id or "?")[:80]
+        emit("log", self._run_id, node="researcher",
+             message=f"fulltext: {name} -> {f'ok ({len(text)} chars)' if ok else 'none'}")
+        return text if ok else None
+
+
+@traced("researcher")
 async def researcher(state: dict) -> dict:
     run_id = state["run_id"]
     language = state.get("language")
@@ -238,7 +230,7 @@ async def researcher(state: dict) -> dict:
                                 getattr(settings, "max_sources_per_subtopic", 25)))
     bilingual = bool(state.get("bilingual"))
     query_variants = int(state.get("query_variants", getattr(settings, "query_variants", 1)) or 1)
-    contextual_on = bool(depth_preset(state.get("depth")).get("contextual_retrieval", False))
+    budget = CallBudget(state, "researcher")
 
     # Reflexion: subtopic_id -> the verifier's note about WHY a prior claim was
     # unsupported. Injected into THIS round's query expansion for the re-research
@@ -286,45 +278,31 @@ async def researcher(state: dict) -> dict:
 
     researched_ids: list[int] = []
 
-    # One-shot guards so the "loading model (first use, may download)" notice is
-    # emitted ONCE per run, not once per concurrent subtopic. The check + set is
-    # synchronous (no await between), so it's atomic across the gather's
-    # coroutines. Shared via closure with research_one below.
-    notice_sent = {"rerank": False, "embed": False}
+    to_research = [st for st in to_research if str(st.get("question") or "").strip()]
+    seed_ids = list(state.get("snowball_seed_ids") or []) if state.get("snowball") else []
 
-    def _notify_model_load(kind: str) -> None:
-        if notice_sent.get(kind):
-            return
-        msg = model_load_pending(kind)
-        if msg:
-            notice_sent[kind] = True
-            emit("log", run_id, node="researcher", message=msg)
+    try:
+        # A run resumed inside this round repeats it, queries included.
+        await asyncio.to_thread(repositories.delete_run_queries, run_id, research_round)
+    except Exception:
+        pass
+    try:
+        rows = await asyncio.to_thread(repositories.get_sources, run_id)
+    except Exception:
+        rows = []
+    full_texts = _FullTexts(
+        run_id, {r["canonical_id"]: r["full_text"] for r in rows if r.get("full_text")}
+    )
 
-    async def research_one(st: dict) -> list[dict]:
+    # Loading (or downloading) the local models overlaps with the network work below.
+    models = asyncio.ensure_future(
+        ensure_models(run_id, "researcher", ["embed", "rerank"] if to_research or seed_ids else [])
+    )
+
+    async def research_one(st: dict, queries: list[str]) -> list[dict]:
         sid_topic = st.get("id")
-        q = str(st.get("question") or "").strip()
+        q = queries[0]
         collected: list[dict] = []
-        if not q:
-            return collected
-
-        # --- multi-query expansion (paraphrase + step-back, +translation when
-        # bilingual). Now fires for monolingual runs too: any run with
-        # query_variants > 1 widens recall, not just bilingual ones. A Reflexion
-        # hint (re-research target) forces a targeted expansion even on a
-        # single-query preset so the retry actually changes its search. ---
-        hint = reflections.get(sid_topic) if isinstance(sid_topic, int) else None
-        queries = [q]
-        if query_variants > 1 or hint:
-            try:
-                queries = await expand_queries(
-                    q, language or "auto", max(query_variants, 2) if hint else query_variants,
-                    bilingual, hint=hint,
-                )
-            except Exception as exc:
-                reraise_blocking(exc)
-                queries = [q]
-        if not queries:
-            queries = [q]
 
         per_provider_limit = (
             max(4, results_per_source // len(queries)) if len(queries) > 1
@@ -394,10 +372,9 @@ async def researcher(state: dict) -> dict:
         # verification) then inherits a relevance-ordered slice, and the
         # full-text budget below spends on the most-relevant web hits because the
         # loop now iterates this sorted list. Only pay the rerank cost when the
-        # cap would actually drop something; identity-mode rerank preserves order,
-        # so this degrades to today's behaviour when no real model is loaded.
+        # cap would actually drop something.
         if len(cands) > max_sources:
-            _notify_model_load("rerank")
+            await asyncio.wait({models})
             try:
                 docs = [
                     f"{getattr(c, 'title', '') or ''}. "
@@ -417,60 +394,11 @@ async def researcher(state: dict) -> dict:
                 pass  # degrade to provider order; the cap still applies
         cands = cands[:max_sources]
 
-        # Fetch full text for the top ~6 web candidates (now relevance-ordered).
-        web_done = 0
-        for cand in cands:
-            if web_done >= _FULLTEXT_WEB_LIMIT:
-                break
-            if getattr(cand, "kind", "web") != "web":
-                continue
-            url = getattr(cand, "url", None)
-            if not url:
-                continue
-            web_done += 1
-            emit("log", run_id, node="researcher", message=f"GET {url}")
-            try:
-                html = await fetch_text(url)
-                if not html:
-                    emit("log", run_id, node="researcher",
-                         message=f"  skip/failed {url}")
-                    continue
-                txt = extract_main_text(html, url)
-                if txt and len(txt) > 200:
-                    cand.full_text = truncate(txt, _FULLTEXT_CHARS)
-                    emit("log", run_id, node="researcher",
-                         message=f"  ok ({len(txt)} chars) {url}")
-                else:
-                    emit("log", run_id, node="researcher",
-                         message=f"  skip/failed {url}")
-            except Exception:
-                emit("log", run_id, node="researcher",
-                     message=f"  skip/failed {url}")
-                continue
-
-        # Enrich OA full text for the top few academic/preprint candidates that
-        # don't already have decent full text. Bounded + concurrent + time-safe.
-        await _enrich_academic_fulltext(cands, run_id)
+        await full_texts.fill(cands)
 
         collected = await _persist_candidates(run_id, cands, sid_topic)
-
-        # Contextual Retrieval: build a per-source situating prefix BEFORE indexing
-        # (one batched LLM call), so each chunk carries document context into the
-        # embedding + FTS index. Gated by the depth preset; defensive.
-        contexts = None
-        if contextual_on and collected:
-            try:
-                contexts = await _build_source_contexts(collected, language or "auto")
-            except Exception as exc:
-                reraise_blocking(exc)
-                contexts = None
-
-        if collected:
-            _notify_model_load("embed")
-        try:
-            await vector_store.index_sources(run_id, collected, contexts)
-        except Exception:
-            pass
+        await asyncio.wait({models})
+        await vector_store.index_sources(run_id, collected)
 
         try:
             await asyncio.to_thread(repositories.set_subtopic_status, sid_topic, "done")
@@ -487,30 +415,41 @@ async def researcher(state: dict) -> dict:
     all_dicts: list[dict] = []
     errors: list[str] = []
 
-    if to_research:
-        gathered = await asyncio.gather(
-            *(research_one(st) for st in to_research), return_exceptions=True
-        )
-        for res in gathered:
-            if isinstance(res, BaseException):
-                reraise_blocking(res)
-                errors.append(f"researcher: branch failed: {res}")
-                continue
-            for d in res:
-                if isinstance(d, dict) and "__error__" in d:
-                    errors.append(d["__error__"])
+    try:
+        if to_research:
+            # A Reflexion hint forces an expansion even on a single-query preset, so
+            # that the retry actually changes its search.
+            hints = [reflections.get(st.get("id"), "") for st in to_research]
+            queries = await expand_queries(
+                [str(st["question"]).strip() for st in to_research], language or "auto",
+                max(query_variants, 2) if any(hints) else query_variants,
+                bilingual, hints, budget=budget,
+            )
+            gathered = await gather_limited(
+                _SEARCH_CONCURRENCY,
+                *(research_one(st, qs) for st, qs in zip(to_research, queries)),
+                return_exceptions=True,
+            )
+            for res in gathered:
+                if isinstance(res, BaseException):
+                    errors.append(f"researcher: branch failed: {res}")
                     continue
-                all_dicts.append(d)
+                for d in res:
+                    if isinstance(d, dict) and "__error__" in d:
+                        errors.append(d["__error__"])
+                        continue
+                    all_dicts.append(d)
 
-    # --- citation snowballing (feature c) ---
-    seed_ids = list(state.get("snowball_seed_ids") or [])
-    if state.get("snowball") and seed_ids:
-        try:
-            snow_dicts, snow_errs = await _snowball(run_id, seed_ids, subtopics)
-            all_dicts.extend(snow_dicts)
-            errors.extend(snow_errs)
-        except Exception as exc:
-            errors.append(f"researcher: snowball failed: {exc}")
+        # --- citation snowballing (feature c) ---
+        if seed_ids:
+            try:
+                snow_dicts, snow_errs = await _snowball(run_id, seed_ids, subtopics, models)
+                all_dicts.extend(snow_dicts)
+                errors.extend(snow_errs)
+            except Exception as exc:
+                errors.append(f"researcher: snowball failed: {exc}")
+    finally:
+        models.cancel()
 
     out: dict = {
         "candidates": all_dicts,
@@ -526,6 +465,7 @@ async def researcher(state: dict) -> dict:
         # its next pass). The fatal loop bypasses the researcher, so its notes
         # still reach the synthesizer. LWW key — clearing is safe + durable.
         "verifier_notes": [],
+        "llm_calls": budget.spent,
     }
     if errors:
         out["errors"] = errors
@@ -551,53 +491,6 @@ async def _record_queries(run_id: int, subtopic_id, research_round: int,
             continue
         emit("query", run_id, node="researcher",
              subtopic_id=subtopic_id, round=research_round, query=q, hits=hits)
-
-
-async def _enrich_academic_fulltext(cands: list, run_id: int | None = None) -> None:
-    """Best-effort OA full-text enrichment for the top academic candidates.
-
-    Picks up to ``_FULLTEXT_ACADEMIC_LIMIT`` academic/preprint candidates that
-    lack good full text, resolves OA full text concurrently, and writes it back
-    onto ``cand.full_text``. Bounded and fully defensive: never raises, and a
-    failure simply leaves the candidate's full_text unchanged.
-    """
-    targets = []
-    for cand in cands:
-        if getattr(cand, "kind", "web") not in ("academic", "preprint"):
-            continue
-        existing = getattr(cand, "full_text", None) or ""
-        if len(existing) >= _FULLTEXT_MIN_LEN:
-            continue
-        targets.append(cand)
-        if len(targets) >= _FULLTEXT_ACADEMIC_LIMIT:
-            break
-    if not targets:
-        return
-
-    async def _one(cand) -> None:
-        try:
-            d = dataclasses.asdict(cand)
-        except Exception:
-            return
-        ident = d.get("doi") or d.get("url") or d.get("canonical_id") or "?"
-        try:
-            text = await fulltext.resolve_fulltext(d, max_chars=_FULLTEXT_ACADEMIC_CHARS)
-        except Exception:
-            text = None
-        ok = bool(text and len(text) > 200)
-        if run_id is not None:
-            emit("log", run_id, node="researcher",
-                 message=f"fulltext: {str(ident)[:80]} -> {'ok' if ok else 'none'}")
-        if ok:
-            try:
-                cand.full_text = text
-            except Exception:
-                pass
-
-    try:
-        await asyncio.gather(*(_one(c) for c in targets), return_exceptions=True)
-    except Exception:
-        pass
 
 
 def _thin_for_state(d: dict) -> dict:
@@ -648,7 +541,9 @@ async def _persist_candidates(run_id: int, cands: list, subtopic_id) -> list[dic
     return collected
 
 
-async def _snowball(run_id: int, seed_ids: list[int], subtopics: list[dict]):
+async def _snowball(
+    run_id: int, seed_ids: list[int], subtopics: list[dict], models: asyncio.Future
+):
     """Expand citations of the seed sources and persist the discovered works."""
     from ...sources import snowball  # local import keeps researcher import-light
 
@@ -688,14 +583,12 @@ async def _snowball(run_id: int, seed_ids: list[int], subtopics: list[dict]):
         target_subtopic = (roots[0] if roots else subtopics[0]).get("id")
 
     collected = await _persist_candidates(run_id, new_cands, target_subtopic)
-    try:
-        await vector_store.index_sources(run_id, collected)
-    except Exception:
-        pass
+    await asyncio.wait({models})
+    await vector_store.index_sources(run_id, collected)
 
     if collected:
         emit("log", run_id, node="researcher",
-             message=f"Snowball: {len(collected)} atıf kaynağı eklendi.",
+             message=f"snowball: {len(collected)} citation sources added",
              count=len(collected))
     # Indexing above consumed the fat dicts; thin copies enter state (see researcher()).
     return [_thin_for_state(d) for d in collected], errors

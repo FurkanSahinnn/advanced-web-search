@@ -9,7 +9,7 @@ from typing import Optional
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from .base import SourceCandidate, SourceProvider, bare_doi, iso_date, plain_text
 
 
 class OpenAlexProvider(SourceProvider):
@@ -54,48 +54,55 @@ class OpenAlexProvider(SourceProvider):
         return out
 
     def _map(self, r: dict) -> Optional[SourceCandidate]:
-        title = clean_text(r.get("display_name"))
+        return map_work(r, provider=self.name)
 
-        doi_raw = r.get("doi")
-        doi = None
-        if doi_raw:
-            doi = doi_raw.replace("https://doi.org/", "").replace("http://doi.org/", "")
 
-        authors = [
-            clean_text((a.get("author") or {}).get("display_name"))
-            for a in (r.get("authorships") or [])
-            if (a.get("author") or {}).get("display_name")
-        ]
+def _abstract(inverted: Optional[dict]) -> Optional[str]:
+    """OpenAlex sends abstracts as {word: [positions]} only; put the words back."""
+    if not isinstance(inverted, dict):
+        return None
+    at = {p: w for w, ps in inverted.items() for p in ps or [] if isinstance(p, int)}
+    return plain_text(" ".join(at[p] for p in sorted(at)))
 
-        primary = r.get("primary_location") or {}
-        venue = clean_text((primary.get("source") or {}).get("display_name")) or None
-        pdf_url = primary.get("pdf_url")
 
-        open_access = r.get("open_access") or {}
-        is_oa = bool(open_access.get("is_oa"))
+def map_work(r: dict, *, provider: str) -> Optional[SourceCandidate]:
+    """Map an OpenAlex work object (search results and citation snowballing)."""
+    doi = bare_doi(r.get("doi"))
+    authors = [
+        clean_text((a.get("author") or {}).get("display_name"))
+        for a in (r.get("authorships") or [])
+        if (a.get("author") or {}).get("display_name")
+    ]
+    primary = r.get("primary_location") or {}
+    best_oa = r.get("best_oa_location") or {}
+    open_access = r.get("open_access") or {}
+    pdf_url = primary.get("pdf_url") or best_oa.get("pdf_url")
 
-        url = (
-            r.get("id")
-            or (f"https://doi.org/{doi}" if doi else None)
-            or pdf_url
-            or ""
-        )
-        title = title or url
-        if not url:
-            return None
-
-        cand = SourceCandidate(
-            title=title,
-            url=url,
-            provider=self.name,
-            kind="academic",
-            authors=authors,
-            venue=venue,
-            published_date=r.get("publication_date") or None,
-            pdf_url=pdf_url,
-            doi=doi,
-            cited_by_count=r.get("cited_by_count"),
-            is_oa=is_oa,
-            raw=dict(r),
-        )
-        return cand.normalize()
+    # The work id links to an OpenAlex record page, not to the publication.
+    url = (
+        (f"https://doi.org/{doi}" if doi else None)
+        or primary.get("landing_page_url")
+        or best_oa.get("landing_page_url")
+        or pdf_url
+        or r.get("id")
+        or ""
+    )
+    if not url:
+        return None
+    venue = (primary.get("source") or {}).get("display_name")
+    return SourceCandidate(
+        title=plain_text(r.get("display_name") or r.get("title")) or url,
+        url=url,
+        provider=provider,
+        kind="preprint" if r.get("type") == "preprint" else "academic",
+        authors=authors,
+        venue=clean_text(venue) or None,
+        published_date=r.get("publication_date") or iso_date(r.get("publication_year")),
+        abstract=_abstract(r.get("abstract_inverted_index")),
+        pdf_url=pdf_url,
+        doi=doi,
+        cited_by_count=r.get("cited_by_count"),
+        is_oa=bool(open_access.get("is_oa")),
+        # The index repeats the abstract word by word; it is by far the largest field.
+        raw={k: v for k, v in r.items() if k != "abstract_inverted_index"},
+    ).normalize()
