@@ -22,6 +22,7 @@ import advanced_web_search
 
 from ..config import get_settings
 from ..db import database
+from ..llm import agent_cli
 from ..utils import http
 from .routes_export import router as export_router
 from .routes_projects import router as projects_router
@@ -75,6 +76,10 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        try:
+            await agent_cli.shutdown()
+        except Exception as exc:
+            log.warning("stopping the CLI processes failed: %s", exc)
         try:
             await http.close_client()
         except Exception as exc:  # e.g. a client bound to an already closed loop

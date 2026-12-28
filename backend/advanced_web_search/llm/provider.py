@@ -27,15 +27,16 @@ import asyncio
 import contextvars
 import json
 import time
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Optional
 
 from ..config import AGENT_ROLES, CLOUD_DEFAULTS, CLOUD_STRONG, get_settings
 from ..models.schemas import LLMStatus, ModelMap
-from . import vault
+from . import agent_cli, vault
 from .errors import LLMError, from_exception
 from .hardware import next_local_tier, recommend_local_model
 from .json_extract import extract_json
-from .model_ids import CLI_LABELS, format_cli, is_cli, parse_cli
+from .model_ids import format_cli, is_cli, parse_cli
 
 # --------------------------------------------------------------------------- #
 # Per-run LLM cost / token accounting
@@ -134,6 +135,19 @@ def _accumulate(role: str, pt: int, ct: int, tt: int, cost: float) -> None:
         br["calls"] += 1
     except Exception:
         pass
+
+
+def _record_cli_usage(role: str, usage: agent_cli.Usage) -> None:
+    """One CLI call. It costs no money: it counts against the user's subscription."""
+    pt, ct = usage.input_tokens, usage.output_tokens
+    _accumulate(role, pt, ct, pt + ct, 0.0)
+    acc = _COST_CTX.get()
+    if acc is None:
+        return
+    acc["subscription_calls"] = acc.get("subscription_calls", 0) + 1
+    acc["subscription_tokens"] = acc.get("subscription_tokens", 0) + pt + ct
+    if role in acc["by_role"]:
+        acc["by_role"][role]["subscription"] = True
 
 
 def _record_stream_estimate(model: str, messages: list[dict], output_text: str, role: str) -> None:
@@ -312,9 +326,10 @@ def escalate(role: str) -> str:
     ``chat_json`` (``resolve`` is pass-through for raw ids). Local models only go
     up a tier that fits in RAM. A cloud model is only swapped when it is the
     provider's cheap default: for a model the user picked we do not know what
-    "stronger" is, and Opus -> Sonnet would be a downgrade. CLI models are left
-    as they are. Returns the CURRENT id when there is nothing stronger, so
-    callers can cheaply detect a no-op. Never raises.
+    "stronger" is, and Opus -> Sonnet would be a downgrade. A CLI model goes up
+    within the same CLI when its strength is known (see ``agent_cli.presets``).
+    Returns the CURRENT id when there is nothing stronger, so callers can cheaply
+    detect a no-op. Never raises.
     """
     try:
         current = resolve(role)
@@ -322,7 +337,9 @@ def escalate(role: str) -> str:
         return role
     try:
         if is_cli(current):
-            return current
+            cli = parse_cli(current)
+            better = agent_cli.stronger(cli) if cli else None
+            return format_cli(better.cli, better.model, better.effort) if better else current
         if _is_ollama(current):
             name = current.rsplit("/", 1)[-1]
             stronger = next_local_tier(name, ram_clamped=True)
@@ -630,19 +647,32 @@ async def _cli_stream(
 ) -> AsyncIterator[str]:
     """THE dispatch point for agent CLIs: every ``cli/...`` call ends up here.
 
-    Contract for ``llm/agent_cli``: yield text as it arrives, raise LLMError on
-    failure, never switch to another model. ``temperature``/``max_tokens`` have
-    no CLI equivalent and are not passed on.
+    Yields text as it arrives, raises LLMError on failure and never switches to
+    another model. ``temperature``/``max_tokens`` have no CLI equivalent and are
+    not passed on.
     """
     cli = parse_cli(model)
     if cli is None:
         raise LLMError("bad_request", f"Invalid CLI model id: {model}", provider="cli")
-    raise LLMError(
-        "not_installed",
-        f"{CLI_LABELS[cli.cli]} is not available in this version.",
-        provider=cli.cli,
-    )
-    yield ""  # pragma: no cover - makes this an async generator
+    usage = agent_cli.Usage()
+
+    def _note(value: agent_cli.Usage) -> None:
+        nonlocal usage
+        usage = value
+
+    answered = False
+    try:
+        # aclosing: a caller that stops early must not leave the process running.
+        async with aclosing(
+            agent_cli.stream(cli, messages, json_mode=json_mode, on_usage=_note)
+        ) as chunks:
+            async for text in chunks:
+                answered = True
+                yield text
+    finally:
+        # A call that failed halfway used up quota as well.
+        if answered or usage != agent_cli.Usage():
+            _record_cli_usage(role, usage)
 
 
 async def _fallback_model(model: str, err: LLMError) -> str | None:
@@ -707,8 +737,9 @@ async def chat_stream(
     """
     model = resolve(role)
     if is_cli(model):
-        async for tok in _cli_stream(model, messages, role=role):
-            yield tok
+        async with aclosing(_cli_stream(model, messages, role=role)) as chunks:
+            async for tok in chunks:
+                yield tok
         return
     _preflight(model)
     opts = {"temperature": temperature, "max_tokens": max_tokens}
@@ -813,7 +844,9 @@ def _routing(providers: list[str], models: list[str]) -> tuple[str, str | None, 
     kind, prov = active["kind"], active["provider"]
     custom = vault.current_custom_endpoint()
     if kind == "cli":
-        return "cli", prov, None
+        # Still "cli" when it cannot run: only a probe knows, and none is made here.
+        problem = agent_cli.status.known_problem(prov)
+        return "cli", prov, f"cli_{problem}" if problem else None
     if kind == "cloud":
         if prov in providers:
             return "cloud", prov, None
@@ -859,6 +892,7 @@ async def llm_status() -> LLMStatus:
 
 # Reasoning models spend tokens before the first visible one.
 _PROBE_MAX_TOKENS = 1024
+_CLI_PROBE_TIMEOUT = 90.0
 _PROBE_MESSAGES = [{"role": "user", "content": "Reply with the single word OK."}]
 
 
@@ -909,13 +943,18 @@ async def probe_model(role_or_model: str) -> dict:
     model = resolve(role_or_model)
     try:
         if is_cli(model):
-            text = "".join([t async for t in _cli_stream(model, _PROBE_MESSAGES, role=role_or_model)])
+            async with asyncio.timeout(_CLI_PROBE_TIMEOUT):
+                chunks = _cli_stream(model, _PROBE_MESSAGES, role=role_or_model)
+                text = "".join([t async for t in chunks])
             if not text.strip():
                 raise LLMError("unknown", "The model returned an empty response.")
             return _probe_result(started, sample=text)
         _preflight(model)
     except LLMError as err:
         return _probe_result(started, error=err.message, kind=err.kind)
+    except TimeoutError:
+        error = f"{provider_label(model)} did not answer in {_CLI_PROBE_TIMEOUT:g} seconds."
+        return _probe_result(started, error=error, kind="timeout")
     real_model, extra = _prepare(model)
     local = _is_ollama(model) or model.startswith("custom/")
     result = await _probe(real_model, extra, timeout=180.0 if local else 60.0)
