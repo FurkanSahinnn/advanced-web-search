@@ -102,14 +102,14 @@ export function TrustBar({
         <span className="flex min-w-0 flex-1 flex-wrap gap-y-0.5 font-medium">
           {facts.map((f, i) => (
             <span key={f.key}>
-              {i > 0 && (
+              <span className={cn(f.warn && "text-[var(--color-warn)]")}>
+                {f.text}
+              </span>
+              {i < facts.length - 1 && (
                 <span className="px-1.5 text-[var(--color-faint)]" aria-hidden>
                   ·
                 </span>
               )}
-              <span className={cn(f.warn && "text-[var(--color-warn)]")}>
-                {f.text}
-              </span>
             </span>
           ))}
         </span>

@@ -4,6 +4,9 @@ import { providerLabel } from "../lib/models";
 import type { RunWarning } from "../lib/sse";
 import { Notice } from "./ui/notice";
 
+/** Kinds with one fixed cause, which the interface can explain by itself. */
+const EXPLAINED = ["budget", "embeddings", "reranker"];
+
 /** Model failures the run got around on its own; repeats are counted. */
 export function RunWarnings({ warnings }: { warnings: RunWarning[] }) {
   const { t } = useLang();
@@ -21,9 +24,11 @@ export function RunWarnings({ warnings }: { warnings: RunWarning[] }) {
         {[w.provider && providerLabel(w.provider), llmErrorTitle(w.kind, t)]
           .filter(Boolean)
           .join(": ")}
-        {n > 1 && ` (×${n})`}
+        {n > 1 && ` (×${n})`}.
       </span>{" "}
-      {w.message}
+      {EXPLAINED.includes(w.kind ?? "")
+        ? t(`warnings.detail.${w.kind}`)
+        : w.message}
     </>
   );
 

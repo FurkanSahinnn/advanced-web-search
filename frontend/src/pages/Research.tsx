@@ -442,7 +442,7 @@ export function Research() {
               {stepText}
             </p>
           ) : (
-            rootQuery !== title && (
+            !rootQuery.startsWith(title) && (
               <p className="truncate text-xs text-[var(--color-muted)] max-sm:hidden">
                 {rootQuery}
               </p>

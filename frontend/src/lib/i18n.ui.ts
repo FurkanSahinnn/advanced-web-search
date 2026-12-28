@@ -255,6 +255,16 @@ export const tr: Dict = {
   "repo.title": "GitHub depoları",
   "repo.tagline":
     "Ne aradığınızı anlatın; uygun depolar bulunsun, puanlansın ve açıklansın.",
+  "warnings.more": "{n} uyarı daha",
+  "llmError.budget": "Model çağrısı sınırı",
+  "llmError.embeddings": "Anlamsal arama modeli yüklenemedi",
+  "llmError.reranker": "Sıralama modeli yüklenemedi",
+  "warnings.detail.budget":
+    "Bu araştırmanın çağrı sınırına yaklaşıldı; isteğe bağlı adımlar atlandı.",
+  "warnings.detail.embeddings":
+    "Kaynaklar yalnızca kelimelerle arandı; başka sözcüklerle ya da başka dilde yazılmış eşleşmeler kaçmış olabilir.",
+  "warnings.detail.reranker":
+    "Kaynaklar ortak kelimelere göre sıralandı; bu daha az isabetlidir.",
   "repo.nav": "Depo sayfaları",
   "repo.updatedAfter": "Son güncelleme (en eski)",
   "repo.nav.search": "Arama",
@@ -586,6 +596,16 @@ export const en: Dict = {
   "repo.title": "GitHub repositories",
   "repo.tagline":
     "Describe what you need. Matching repositories are found, scored and explained.",
+  "warnings.more": "{n} more",
+  "llmError.budget": "Model call limit",
+  "llmError.embeddings": "The semantic search model could not be loaded",
+  "llmError.reranker": "The ranking model could not be loaded",
+  "warnings.detail.budget":
+    "This run came close to its call limit, so optional steps were skipped.",
+  "warnings.detail.embeddings":
+    "Sources were searched by words only; matches in other wordings or languages may be missing.",
+  "warnings.detail.reranker":
+    "Sources were ranked by shared words, which is less accurate.",
   "repo.nav": "Repository pages",
   "repo.updatedAfter": "Updated since",
   "repo.nav.search": "Search",
