@@ -402,6 +402,10 @@ async def start_second_opinion(run_id: int, model: Optional[str] = None) -> None
         repositories.begin_second_opinion, run_id, {**new_summary(model), "calls": calls}
     ):
         raise RunStateError("A second opinion on this report is already being prepared.")
+    # A run is "done" a moment before its task has stored its last event. That event must
+    # not come after the ones of the review.
+    if (ending := manager.job("run", run_id)) is not None:
+        await asyncio.wait({ending.task})
     # Before anything else, because it removes the end of the run from the event log:
     # somebody who opens the report from here on has to follow the review.
     depth = load_json(run["config"]).get("depth")

@@ -206,6 +206,28 @@ async def test_reviewing_a_finished_report(done_run, judge):
         ("openai/gpt", "supported"), (REVIEWER, "partial")]
 
 
+async def test_a_review_asked_for_while_the_run_is_still_ending(done_run, judge, monkeypatch):
+    # The run counts as done before its checkpoints are gone and its last event is stored.
+    cleaning = asyncio.Event()
+
+    async def _slow(run):
+        cleaning.set()
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr(runner, "_clean_up", _slow)
+    judge.gate = asyncio.Event()
+    making = asyncio.create_task(done_run())
+    await cleaning.wait()
+    run_id = repositories.list_library_runs(1, 0)[0]["run_id"]
+    await runner.start_second_opinion(run_id, REVIEWER)
+    judge.gate.set()
+    events = await _collect(run_id)
+    kinds = [e["type"] for e in events]
+    assert kinds.count("run_finished") == 1 and kinds[-1] == "run_finished"
+    assert "second_opinion_finished" in kinds
+    await making
+
+
 async def _collect(run_id):
     import json
 
