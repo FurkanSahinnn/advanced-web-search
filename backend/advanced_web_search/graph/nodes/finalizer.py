@@ -13,6 +13,7 @@ from ..events import emit
 async def finalizer(state: dict) -> dict:
     run_id = state["run_id"]
     project_id = state["project_id"]
+    emit("node_started", run_id, node="finalizer", message="Finishing the run")
 
     try:
         await asyncio.to_thread(repositories.set_run_status, run_id, "done")
@@ -23,5 +24,7 @@ async def finalizer(state: dict) -> dict:
     except Exception:
         pass
 
+    # Before run_finished: clients close the stream on that frame.
+    emit("node_finished", run_id, node="finalizer")
     emit("run_finished", run_id, node="finalizer", message="Run complete", status="done")
     return {}

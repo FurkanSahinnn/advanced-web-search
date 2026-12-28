@@ -77,8 +77,8 @@ class ResearchState(TypedDict, total=False):
 
     # --- ranking ---
     ranked_sources: list[dict[str, Any]]   # kept sources with score breakdown
-    # True when the cross-encoder reranker degraded to identity mode this run, so
-    # the dominant relevance signal collapsed to provider order. Surfaced in the
+    # True when the cross-encoder reranker is unavailable this run, so the
+    # dominant relevance signal is only shared words. Surfaced in the
     # trace + the report quality scorecard so the quality drop isn't silent.
     reranker_degraded: bool
     # Per-subtopic absolute rerank confidence {str(subtopic_id): float in [0,1]},
@@ -101,7 +101,10 @@ class ResearchState(TypedDict, total=False):
     verifier_needs_evidence: bool          # route verifier -> researcher for re-research
     verifier_notes: list[dict[str, Any]]
 
+    dead_source_ids: list[int]             # cited pages that no longer exist
+
     # --- bookkeeping ---
+    llm_calls: Annotated[int, operator.add]  # counted against the preset's max_llm_calls
     errors: Annotated[list[str], _add]
 
 
@@ -172,5 +175,7 @@ def initial_state(
         verifier_fatal=False,
         verifier_needs_evidence=False,
         verifier_notes=[],
+        dead_source_ids=[],
+        llm_calls=0,
         errors=[],
     )
