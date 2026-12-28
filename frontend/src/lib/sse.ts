@@ -164,8 +164,11 @@ function reduceBase(d: Draft<StreamBase>, ev: ResearchEvent): void {
       s.activeNode = null;
       break;
     case "status":
-      if (ev.data?.status === "queued") s.status = "queued";
-      else if (ev.data?.status === "running") s.status = "running";
+      if (ev.data?.status === "queued") {
+        s.status = "queued";
+        s.pause = null;
+        s.error = null;
+      } else if (ev.data?.status === "running") s.status = "running";
       break;
     case "node_started":
       if (ev.node) s.activeNode = ev.node;
@@ -239,8 +242,8 @@ function useEventStream<S extends StreamBase>(
           : { ...empty(), status: "connecting" as const },
     [id, box, empty],
   );
-  const current = useRef(state);
-  current.current = state;
+  // Ahead of `box` until React has rendered; what `received` counts is in here.
+  const newest = useRef(box);
 
   const reopen = useCallback(() => {
     setReopenKey((k) => k + 1);
@@ -253,20 +256,18 @@ function useEventStream<S extends StreamBase>(
     }
     if (received.current.id !== id) received.current = { id, seq: 0 };
 
-    // The newest state, ahead of what React has rendered.
-    let latest: S =
-      current.current.status === "idle" || reopenKey > 0
-        ? {
-            ...current.current,
-            status: "connecting",
-            pause: null,
-            error: null,
-            ...("awaitingApproval" in current.current
-              ? { awaitingApproval: false }
-              : {}),
-          }
-        : current.current;
-    const publish = () => setBox({ id, state: latest });
+    const known = newest.current.id === id ? newest.current.state : empty();
+    let latest: S = {
+      ...known,
+      status: "connecting",
+      pause: null,
+      error: null,
+      ...("awaitingApproval" in known ? { awaitingApproval: false } : {}),
+    };
+    const publish = () => {
+      newest.current = { id, state: latest };
+      setBox(newest.current);
+    };
     publish();
 
     let es: EventSource | null = null;
@@ -369,7 +370,7 @@ function useEventStream<S extends StreamBase>(
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("online", onWake);
     };
-  }, [id, reopenKey, urlOf, reduce]);
+  }, [id, reopenKey, urlOf, empty, reduce]);
 
   return [state, { connection, reopen }];
 }
@@ -451,6 +452,7 @@ function reduceResearch(d: Draft<ResearchInternal>, ev: ResearchEvent): void {
       break;
     case "status":
       s.statusMessage = (ev.data?.status as string) ?? null;
+      s.awaitingApproval = false;
       break;
     case "plan": {
       // The whole tree: planning steps after the first renumber the subtopics.
@@ -603,6 +605,10 @@ function reduceRepo(d: Draft<RepoState>, ev: ResearchEvent): void {
   const s = d.state;
 
   switch (ev.type) {
+    case "run_started":
+      // A search that is run again starts over.
+      Object.assign(s, { ...emptyRepo(), events: [ev], status: s.status });
+      break;
     case "plan":
       if (ev.data?.intent) s.intent = ev.data.intent as string;
       break;

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from sse_starlette.sse import EventSourceResponse
 
 from ..config import language_name
@@ -14,11 +14,12 @@ from ..graph import runner
 from ..graph.nodes.common import text_limit
 from ..llm.errors import LLMError
 from ..llm.provider import chat
-from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, RunOut
+from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, ResumeRequest, RunOut
 from ..retrieval import vector_store
 from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
 from ..utils.text import detect_language
 from .routes_projects import _run_out
+from .streaming import event_stream, resume_options
 
 # Ask-the-Report retrieval/answer budget.
 _ASK_TOP_K = 8
@@ -26,38 +27,39 @@ _ASK_CONTEXT_CHARS = 12_000
 _ASK_MAX_TOKENS = 800
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
-try:  # orjson is a declared dependency; fall back to stdlib json if missing.
-    import orjson
-
-    def _dumps(obj) -> str:
-        return orjson.dumps(obj).decode("utf-8")
-except Exception:  # pragma: no cover
-    import json
-
-    def _dumps(obj) -> str:
-        return json.dumps(obj, ensure_ascii=False, default=str)
-
-
 router = APIRouter(tags=["research"])
 
 
-@router.get("/runs/{run_id}/stream")
-async def stream_run(run_id: int) -> EventSourceResponse:
-    async def gen():
-        try:
-            async for ev in runner.run_stream(run_id):
-                yield {"data": _dumps(ev)}
-        except asyncio.CancelledError:
-            # Client disconnected — exit quietly.
-            return
+async def _get_run(run_id: int) -> dict:
+    row = await asyncio.to_thread(repositories.get_run, run_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="run not found")
+    return row
 
-    return EventSourceResponse(gen(), ping=15000)
+
+@router.get("/runs/{run_id}/stream")
+async def stream_run(
+    request: Request, run_id: int, after: int = Query(default=0, ge=0)
+) -> EventSourceResponse:
+    """The run's events after ``after``, stored and live, until it settles.
+
+    Only watches: runs are started by the POST endpoints.
+    """
+    await _get_run(run_id)
+    return event_stream(request, lambda seq: runner.follow(run_id, seq), after)
 
 
 @router.post("/runs/{run_id}/approve")
 async def approve_run(run_id: int, body: ApprovalDecision) -> dict:
     await runner.approve(run_id, body.model_dump())
     return {"ok": True}
+
+
+@router.post("/runs/{run_id}/resume", response_model=RunOut)
+async def resume_run(run_id: int, body: ResumeRequest | None = None) -> RunOut:
+    """Continue a paused or failed run, optionally with another model backend."""
+    await runner.resume(run_id, **resume_options(body))
+    return _run_out(await _get_run(run_id))
 
 
 @router.post("/runs/{run_id}/cancel")
@@ -68,10 +70,7 @@ async def cancel_run(run_id: int) -> dict:
 
 @router.get("/runs/{run_id}", response_model=RunOut)
 async def get_run(run_id: int) -> RunOut:
-    row = await asyncio.to_thread(repositories.get_run, run_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="run not found")
-    return _run_out(row)
+    return _run_out(await _get_run(run_id))
 
 
 @router.post("/runs/{run_id}/ask", response_model=AskAnswerOut)

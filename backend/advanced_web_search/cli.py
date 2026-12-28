@@ -224,6 +224,20 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# doctor
+# --------------------------------------------------------------------------- #
+
+def _configure_doctor(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    from . import doctor
+
+    return doctor.run(as_json=args.json)
+
+
+# --------------------------------------------------------------------------- #
 # Dispatch
 # --------------------------------------------------------------------------- #
 
@@ -232,6 +246,8 @@ DEFAULT_COMMAND = "serve"
 COMMANDS: tuple[Command, ...] = (
     Command("serve", "Start the app and open it in the browser (default).",
             _configure_serve, _serve),
+    Command("doctor", "Check which language models can be used, without starting the app.",
+            _configure_doctor, _doctor),
 )
 
 

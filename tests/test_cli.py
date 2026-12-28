@@ -107,13 +107,13 @@ def test_unknown_command_and_version(served, capsys):
 
 def test_new_commands_are_picked_up_from_the_registry(monkeypatch, served):
     seen = []
-    doctor = cli.Command(
-        "doctor", "Check the installation.",
+    extra = cli.Command(
+        "extra", "A command of this test.",
         lambda p: p.add_argument("--json", action="store_true"),
         lambda args: seen.append(args.json) or 3,
     )
-    monkeypatch.setattr(cli, "COMMANDS", (*cli.COMMANDS, doctor))
-    assert cli.main(["doctor", "--json"]) == 3
+    monkeypatch.setattr(cli, "COMMANDS", (*cli.COMMANDS, extra))
+    assert cli.main(["extra", "--json"]) == 3
     assert seen == [True]
     assert served == []
 

@@ -9,6 +9,8 @@ Naming convention:
 
 from __future__ import annotations
 
+import re
+from datetime import date
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -67,14 +69,86 @@ class ScoreBreakdown(BaseModel):
 # Projects / subtopics
 # --------------------------------------------------------------------------- #
 
-class ProjectCreate(BaseModel):
-    query: str = Field(min_length=3, description="The root research question.")
-    title: Optional[str] = None
-    language: str = "auto"  # 'auto' | 'tr' | 'en' | ... (search hint)
+_DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9-]{2,63}")
+
+
+class ResearchScope(BaseModel):
+    """Where and when to look for sources. Empty = no restriction."""
+    include_domains: list[str] = Field(default_factory=list, max_length=50)
+    exclude_domains: list[str] = Field(default_factory=list, max_length=50)
+    since: Optional[date] = None
+    until: Optional[date] = None
+    kinds: list[Literal["web", "academic"]] = Field(default_factory=list)
+
+    @field_validator("include_domains", "exclude_domains")
+    @classmethod
+    def _clean_domains(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in value:
+            # People paste addresses: https://www.example.com/page -> example.com
+            host = raw.strip().lower().partition("://")[2] or raw.strip().lower()
+            host = re.split(r"[/?#]", host, maxsplit=1)[0].partition(":")[0]
+            host = host.removeprefix("*.").removeprefix("www.").strip(".")
+            try:
+                host = host.encode("idna").decode("ascii")
+            except UnicodeError:
+                pass  # rejected below
+            if not _DOMAIN.fullmatch(host):
+                raise ValueError(f"{raw!r} is not a domain name")
+            if host not in out:
+                out.append(host)
+        return out
+
+    @model_validator(mode="after")
+    def _check(self) -> "ResearchScope":
+        if self.since and self.until and self.since > self.until:
+            raise ValueError("since must not be after until")
+        if both := set(self.include_domains) & set(self.exclude_domains):
+            raise ValueError(f"both included and excluded: {', '.join(sorted(both))}")
+        return self
+
+
+class RunOptions(BaseModel):
+    """Settings of one run. What is absent comes from the saved settings."""
     report_languages: Optional[list[str]] = None  # report output langs (menu: auto + supported)
     depth: Optional[SearchDepth] = None
     weights: Optional[ScoreWeights] = None
     require_approval: Optional[bool] = None
+    max_subtopics: Optional[int] = Field(default=None, ge=1, le=40)
+    results_per_source: Optional[int] = Field(default=None, ge=1, le=50)
+    max_sources_per_subtopic: Optional[int] = Field(default=None, ge=1, le=100)
+    max_research_rounds: Optional[int] = Field(default=None, ge=1, le=8)
+    keep_threshold: Optional[float] = Field(default=None, ge=0, le=1)
+    gap_min_sources: Optional[int] = Field(default=None, ge=1, le=50)
+    query_variants: Optional[int] = Field(default=None, ge=1, le=8)
+    snowball: Optional[bool] = None
+    snowball_top_k: Optional[int] = Field(default=None, ge=0, le=50)
+    bilingual: Optional[bool] = None
+    scope: Optional[ResearchScope] = None
+    active_llm: Optional["ActiveLLM"] = None      # use another backend for this run only
+    second_opinion: Optional["ActiveLLM"] = None  # the backend that checks the claims
+
+    @field_validator("weights")
+    @classmethod
+    def _check_weights(cls, value: Optional[ScoreWeights]) -> Optional[ScoreWeights]:
+        if value is not None:
+            parts = list(value.model_dump().values())
+            if not all(0 <= w < float("inf") for w in parts) or not sum(parts):
+                raise ValueError("weights must be zero or more, and not all zero")
+        return value
+
+    @field_validator("second_opinion")
+    @classmethod
+    def _check_second_opinion(cls, value: Optional["ActiveLLM"]) -> Optional["ActiveLLM"]:
+        if value is not None and value.kind == "auto":
+            raise ValueError("a second opinion needs an explicit model provider")
+        return value
+
+
+class ProjectCreate(RunOptions):
+    query: str = Field(min_length=3, description="The root research question.")
+    title: Optional[str] = None
+    language: str = "auto"  # 'auto' | 'tr' | 'en' | ... (search hint)
 
 
 class SubtopicOut(BaseModel):
@@ -212,7 +286,13 @@ class RunOut(BaseModel):
     id: int
     project_id: int
     thread_id: str
-    status: str
+    status: str  # created | running | awaiting_approval | paused | done | error | cancelled
+    # Set while paused: auth | rate_limit | not_installed | unavailable | interrupted.
+    pause_reason: Optional[str] = None
+    pause_message: Optional[str] = None
+    pause_provider: Optional[str] = None
+    resume_at: Optional[str] = None  # when a usage limit resets (ISO UTC)
+    config: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     started_at: str
     finished_at: Optional[str] = None
@@ -372,6 +452,12 @@ class ApprovalDecision(BaseModel):
     extra_instructions: Optional[str] = None
 
 
+class ResumeRequest(BaseModel):
+    """``active_llm``: absent = continue as before, null = back to the saved
+    selection, a value = use that backend for the rest of this run."""
+    active_llm: Optional["ActiveLLM"] = None
+
+
 # --------------------------------------------------------------------------- #
 # Settings / hardware / LLM status
 # --------------------------------------------------------------------------- #
@@ -425,6 +511,10 @@ class LLMStatus(BaseModel):
     vault_locked | no_key | endpoint_not_configured | ollama_unavailable.
     (``note`` can also be vault_locked while ``auto`` runs on a lesser backend
     because the stored cloud keys are locked.)
+
+    A pinned CLI always has mode "cli". ``note`` then holds a problem known without
+    asking the CLI: cli_not_installed | cli_unreachable | cli_signed_out |
+    cli_limit_reached | cli_error. GET /settings/cli-providers has the details.
     """
     mode: Literal["cloud", "local", "none", "custom", "cli"]
     active_provider: Optional[str] = None
@@ -434,6 +524,59 @@ class LLMStatus(BaseModel):
     cloud_providers: list[str] = Field(default_factory=list)
     ollama_available: bool = False
     ollama_models: list[str] = Field(default_factory=list)
+
+
+class CliModelInfo(BaseModel):
+    id: str  # the CLI's own model name, without a "cli/..." prefix
+    label: str
+    efforts: list[str] = Field(default_factory=list)
+    default_effort: Optional[str] = None
+    is_default: bool = False
+
+
+class CliLimit(BaseModel):
+    """One usage window of a subscription. five_hour and seven_day are the usual ids."""
+    id: str
+    label: str
+    used_percent: float
+    resets_at: Optional[str] = None
+
+
+class CliProviderStatus(BaseModel):
+    """An agent CLI installed on this computer and what its account can do now."""
+    id: Literal["claude", "codex", "opencode"]
+    label: str
+    state: Literal[
+        "checking", "not_installed", "signed_out", "ready", "limit_reached", "error",
+        "unreachable",  # the app runs in a container, the CLI (if any) on the host
+    ]
+    version: Optional[str] = None
+    path: Optional[str] = None
+    path_source: Optional[Literal["custom", "known", "path"]] = None
+    custom_path: Optional[str] = None
+    config_dir: Optional[str] = None
+    account: Optional[str] = None
+    plan: Optional[str] = None
+    models: list[CliModelInfo] = Field(default_factory=list)
+    limits: list[CliLimit] = Field(default_factory=list)
+    searched_paths: list[str] = Field(default_factory=list)
+    login_command: str
+    install_command: str
+    error: Optional[str] = None
+    checked_at: Optional[str] = None
+    # preset -> role -> full model id, ready to be saved as the model map
+    presets: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class CliProviderUpdate(BaseModel):
+    """Absent fields stay as they are; null goes back to automatic detection."""
+    path: Optional[str] = Field(default=None, max_length=4096)
+    config_dir: Optional[str] = Field(default=None, max_length=4096)
+
+
+class CliTestBody(BaseModel):
+    model: Optional[str] = None
+    effort: Optional[str] = None
 
 
 class VaultStatus(BaseModel):
@@ -567,3 +710,5 @@ class ResearchEvent(BaseModel):
 
 SubtopicOut.model_rebuild()
 ClaimOut.model_rebuild()
+ProjectCreate.model_rebuild()
+ResumeRequest.model_rebuild()
