@@ -1,3 +1,5 @@
 # Shell scripts must stay LF so they run on macOS/Linux even when the repo is
 # checked out (or edited) on Windows with core.autocrlf=true.
 *.sh text eol=lf
+*.ps1 text eol=crlf
+uv.lock linguist-generated=true

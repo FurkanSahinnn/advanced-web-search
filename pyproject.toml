@@ -48,13 +48,16 @@ dependencies = [
     # AES-GCM/PBKDF2 vault for UI-entered API keys. No upper bound: majors are
     # frequent, carry security fixes, and leave these primitives alone.
     "cryptography>=44",
+    # Last release line with Intel Mac wheels.
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
 
 [project.optional-dependencies]
 # Heavier, higher-quality torch-based embeddings/rerankers (optional upgrade).
+# No effect on Intel Macs, which torch stopped supporting.
 torch = [
-    "sentence-transformers>=3.3",
-    "torch>=2.5",
+    "sentence-transformers>=3.3; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "torch>=2.5; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 dev = [
     "ruff>=0.12",
@@ -84,6 +87,13 @@ packages = ["backend/advanced_web_search"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/backend/advanced_web_search", "/hatch_build.py", "/README.md", "/LICENSE"]
+
+[tool.uv]
+# Newer onnxruntime releases have no Intel Mac wheels, so make uv lock an older
+# one for that platform instead of failing to install there.
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'x86_64' and python_full_version < '3.14'",
+]
 
 [tool.ruff]
 line-length = 100
