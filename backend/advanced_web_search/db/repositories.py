@@ -170,6 +170,17 @@ def get_run(run_id: int) -> Optional[dict]:
     return _row(get_conn().execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
 
 
+def finished_runs(depth: str, languages: int, limit: int) -> list[dict]:
+    """The latest finished runs of this depth and number of report languages."""
+    return _rows(get_conn().execute(
+        """SELECT llm_calls, tokens_in, tokens_out, second_opinion FROM runs
+           WHERE status='done' AND llm_calls > 0 AND json_valid(config)
+             AND json_extract(config, '$.depth')=?
+             AND json_array_length(config, '$.report_languages')=?
+           ORDER BY id DESC LIMIT ?""", (depth, languages, limit),
+    ).fetchall())
+
+
 def get_run_by_thread(thread_id: str) -> Optional[dict]:
     return _row(get_conn().execute("SELECT * FROM runs WHERE thread_id=?", (thread_id,)).fetchone())
 

@@ -359,6 +359,26 @@ class RunOut(BaseModel):
     llm_calls: int = 0
 
 
+class UsageEstimate(BaseModel):
+    calls_min: int
+    calls_max: int
+    tokens_min: Optional[int] = None  # null: nothing to base a number on
+    tokens_max: Optional[int] = None
+    basis: Literal["history", "preset"]
+    runs_considered: int = 0
+
+
+class VersionInfo(BaseModel):
+    current: str
+
+
+class VersionCheck(VersionInfo):
+    latest: Optional[str] = None
+    update_available: bool = False
+    url: Optional[str] = None
+    error: Optional[str] = None
+
+
 class RunQueryOut(BaseModel):
     """One search query issued during the run (the research trail)."""
     id: int
