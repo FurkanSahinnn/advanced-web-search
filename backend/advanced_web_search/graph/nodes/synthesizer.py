@@ -299,9 +299,10 @@ async def synthesizer(state: dict) -> dict:
 
     for exc in failures:
         await _stop_if_blocking(exc)
-    if not markdown_by_lang:
+    if primary not in markdown_by_lang and (is_rewrite or not markdown_by_lang):
         if is_rewrite:
-            # A corrective rewrite failed: the report from the previous pass stands.
+            # A corrective rewrite failed: the report from the previous pass stands, in
+            # all languages. Another one must not become the main report next to it.
             warn_llm(failures[0], node="synthesizer", note="Keeping the previous report.")
             return {"errors": errors, "llm_calls": budget.spent}
         raise failures[0]
@@ -594,6 +595,7 @@ async def _extract(
     parts = _split_report(markdown, limit)
     claims: list = []
     summaries: dict[str, tuple[str, str]] = {}
+    unreadable = False
     for i, part in enumerate(parts):
         last = i == len(parts) - 1
         if i == 0:
@@ -632,6 +634,7 @@ async def _extract(
                 f"Return ONLY this JSON object:\n{shape}}}\n{rules}"
             )},
         ])
+        unreadable = unreadable or raw is None
         claims += as_list(raw, "claims", "items", "facts")
         if last and isinstance(raw, dict):
             per_language = raw.get("summaries")
@@ -640,6 +643,9 @@ async def _extract(
                 # With a single language, models tend to leave out the level for it.
                 found = per_language.get(code) or (per_language if len(languages) == 1 else None)
                 summaries[code] = _coerce_cd(found)
+    if unreadable and not claims:
+        raise LLMError("server", "The model did not answer in the expected format, so the "
+                                 "claims of the report could not be checked.")
     return claims, summaries
 
 
