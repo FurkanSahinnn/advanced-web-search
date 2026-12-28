@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import {
   Brain,
   CheckCircle2,
-  CircleDollarSign,
+  Gauge,
   CircleDot,
   FileText,
   Gavel,
@@ -16,6 +16,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { usageText } from "../lib/usage";
 import { Spinner } from "./ui/spinner";
 import { cn } from "../lib/cn";
 
@@ -113,13 +114,16 @@ function inferNode(ev: ResearchEvent): string | null {
 export function AgentTrace({
   events,
   activeNode,
+  usesPlan = false,
   className,
 }: {
   events: ResearchEvent[];
   activeNode: string | null;
+  /** The model calls count against a CLI plan instead of costing money. */
+  usesPlan?: boolean;
   className?: string;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const groups = useMemo(() => buildGroups(events), [events]);
 
   // Run-level error events carry no node, so they are not grouped above.
@@ -243,17 +247,15 @@ export function AgentTrace({
       {runCost && (runCost.total_tokens || runCost.calls) ? (
         <li className="animate-in px-2 pt-1">
           <div className="inline-flex items-center gap-1.5 rounded-md bg-[var(--color-surface-2)] px-2 py-1 text-[11px] text-[var(--color-muted)]">
-            <CircleDollarSign size={12} className="text-[var(--color-muted)]" />
+            <Gauge
+              size={12}
+              className="shrink-0 text-[var(--color-muted)]"
+              aria-hidden
+            />
             <span className="font-medium text-[var(--color-fg)]">
               {t("trace.cost.label")}
             </span>
-            <span>
-              {(runCost.total_tokens ?? 0).toLocaleString()} {t("trace.chip.token")}
-              {runCost.cost_usd && runCost.cost_usd > 0
-                ? ` · $${runCost.cost_usd.toFixed(4)}`
-                : ""}
-              {runCost.calls ? ` · ${runCost.calls} ${t("trace.cost.calls")}` : ""}
-            </span>
+            <span>{usageText(runCost, usesPlan, lang, t)}</span>
           </div>
         </li>
       ) : null}
