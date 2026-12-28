@@ -89,7 +89,7 @@ export function SourceTable({
     r.sort((a, b) => {
       const va = val(a, sort);
       const vb = val(b, sort);
-      let cmp =
+      const cmp =
         typeof va === "string" && typeof vb === "string"
           ? va.localeCompare(vb)
           : (va as number) - (vb as number);

@@ -1,4 +1,5 @@
 import { llmErrorTitle } from "../lib/errors";
+import { knownMessage } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { providerLabel } from "../lib/models";
 import type { RunWarning } from "../lib/sse";
@@ -22,8 +23,14 @@ export function RunWarnings({ warnings }: { warnings: RunWarning[] }) {
           .filter(Boolean)
           .join(": ")}
         {n > 1 && ` (×${n})`}
-      </span>{" "}
-      {w.message}
+      </span>
+      {". "}
+      {t("warnings.goesOn")}
+      {w.message && !knownMessage(w.message, t) && (
+        <span className="block break-words opacity-80">
+          {t("common.detail", { text: w.message })}
+        </span>
+      )}
     </>
   );
 

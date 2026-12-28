@@ -358,10 +358,11 @@ function ShapeSwatch({ kind }: { kind: SwatchKind }) {
 }
 
 function AgentLegend({ lang }: { lang: Lang }) {
+  const { t } = useLang();
   return (
     <div className="rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
       <p className="mb-2 text-xs font-semibold text-[var(--color-fg)]">
-        {lang === "tr" ? "Şekil rehberi" : "Shape guide"}
+        {t("about.legend.title")}
       </p>
       <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {AGENT_LEGEND[lang].map((it) => (

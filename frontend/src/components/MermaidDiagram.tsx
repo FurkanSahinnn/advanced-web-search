@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useLang } from "../lib/i18n";
 
 type Props = {
   /** Mermaid diagram source. */
@@ -16,6 +17,7 @@ type Props = {
  * <pre> so the page never breaks.
  */
 export function MermaidDiagram({ chart, id }: Props) {
+  const { t } = useLang();
   const reactId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const renderId = `mermaid-${id ?? reactId}`;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -113,7 +115,7 @@ export function MermaidDiagram({ chart, id }: Props) {
     return (
       <div className="overflow-x-auto rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
         <p className="mb-2 text-[11px] text-[var(--color-danger)]">
-          Diagram render failed: {error}
+          {t("about.diagramFailed", { error })}
         </p>
         <pre className="whitespace-pre text-[11px] leading-snug text-[var(--color-muted)]">
           {chart}

@@ -92,8 +92,11 @@ export function Research() {
     return [...map.values()];
   }, [detail?.sources, stream.sources]);
 
-  const subtopics =
-    stream.subtopics.length > 0 ? stream.subtopics : (detail?.subtopics ?? []);
+  const subtopics = useMemo(
+    () =>
+      stream.subtopics.length > 0 ? stream.subtopics : (detail?.subtopics ?? []),
+    [stream.subtopics, detail?.subtopics],
+  );
 
   // Per-language reports: start from the persisted set (initial load) and
   // overlay anything streamed live (newest wins). Older runs with a single

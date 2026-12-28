@@ -520,6 +520,9 @@ export type EventType =
   | "run_paused"
   | "llm_warning"
   | "report_reset"
+  | "second_opinion_started"
+  | "claim_review"
+  | "second_opinion_finished"
   // GitHub repo-discovery frames (run_id slot carries search_id):
   | "repo_found"
   | "repo_scored"
@@ -586,6 +589,8 @@ export interface ResearchEvent {
   seq: number;
   node?: string | null;
   message?: string | null;
+  // The shape depends on the type; readers check what they use.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: Record<string, any>;
 }
 
@@ -638,6 +643,7 @@ export interface RepoCardOut {
   ai_maturity: string | null;
   why_relevant: string | null;
   // Per-signal score breakdown (relevance/popularity/momentum/activity/health + final).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   score: Record<string, any>;
   ord: number;
 }
@@ -653,7 +659,7 @@ export interface RepoSearchOut {
   mode: RepoMode;
   query: string | null;
   intent: string | null;
-  filters: Record<string, any>;
+  filters: RepoFilters;
   ui_language: string;
   status: string;
   error: string | null;

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
+import { eventText, localMessage } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { usageText } from "../lib/usage";
 import { Spinner } from "./ui/spinner";
@@ -220,8 +221,10 @@ export function AgentTrace({
       })}
 
       {errorEvents.map((e, i) => {
-        const msg =
-          (e.data?.message as string) ?? e.message ?? t("run.error");
+        const msg = localMessage(
+          (e.data?.message as string) ?? e.message ?? t("run.error"),
+          t,
+        );
         return (
           <li key={`error-${e.seq ?? i}`} className="animate-in">
             <div className="flex items-start gap-3 rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-2 py-2">
@@ -291,11 +294,11 @@ function NodeDetail({ group }: { group: NodeGroup }) {
 
   const lastMsg = useMemo(() => {
     for (let i = group.events.length - 1; i >= 0; i--) {
-      const m = group.events[i].message ?? (group.events[i].data?.message as string);
-      if (m) return m;
+      const ev = group.events[i];
+      if (ev.message || ev.data?.message) return eventText(ev, t);
     }
     return null;
-  }, [group.events]);
+  }, [group.events, t]);
 
   // A ranker `log` frame carries data.degraded when the cross-encoder reranker
   // fell back to identity mode and the relevance ranking collapsed to source

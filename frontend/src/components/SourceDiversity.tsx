@@ -26,7 +26,7 @@ const AGGREGATOR_HOSTS = new Set([
 
 function registrableDomain(url: string | null | undefined): string {
   if (!url) return "";
-  let host = "";
+  let host: string;
   try {
     host = new URL(url).hostname.toLowerCase();
   } catch {

@@ -79,6 +79,8 @@ export function ModelSwitcher({ className }: { className?: string }) {
   };
 
   return (
+    // Only listens to what bubbles up from the button and the panel.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
       ref={root}
       className={cn("relative min-w-0", className)}
@@ -138,6 +140,8 @@ export function ModelSwitcher({ className }: { className?: string }) {
                 <input
                   type="radio"
                   name={panelId}
+                  // The panel opens on request; focus belongs on the choice.
+                  // eslint-disable-next-line jsx-a11y/no-autofocus
                   autoFocus={o.value === current}
                   checked={o.value === current}
                   onChange={() => pick(o.active)}
