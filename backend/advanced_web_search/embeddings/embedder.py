@@ -20,6 +20,7 @@ import threading
 from typing import Optional
 
 from ..config import get_settings
+from .loading import Cooldown, load_first
 
 log = logging.getLogger("advanced_web_search.embedder")
 
@@ -34,6 +35,7 @@ _model = None
 _backend: Optional[str] = None
 _model_id: Optional[str] = None
 _lock = threading.Lock()
+_cooldown = Cooldown()
 
 # Content-hash cache: the same chunk/query text is embedded repeatedly across a
 # run (the verifier re-embeds source passages every iteration; a re-synthesis
@@ -78,9 +80,13 @@ def _load():
     global _model, _backend, _model_id
     if _model is not None:
         return _model, _backend
+    if _cooldown.active:
+        return None, None
     with _lock:
         if _model is not None:
             return _model, _backend
+        if _cooldown.active:  # another thread just tried
+            return None, None
         settings = get_settings()
         cache_dir = str(settings.model_cache_path)
 
@@ -97,23 +103,28 @@ def _load():
             except Exception as exc:
                 log.warning("sentence-transformers load failed, trying fastembed: %s", exc)
 
-        # fastembed (default), with a fallback chain.
-        from fastembed import TextEmbedding
+        try:
+            from fastembed import TextEmbedding
 
-        for model_id in _candidate_models():
-            try:
-                _model = TextEmbedding(model_name=model_id, cache_dir=cache_dir)
-                _backend = "fastembed"
-                _model_id = model_id
-                log.info("embedder loaded: %s", model_id)
-                return _model, _backend
-            except Exception as exc:
-                log.warning("embed model failed to load (%s): %s", model_id, exc)
-                _model = None
-
-        # Nothing loaded — leave _model None so callers degrade to lexical-only.
-        log.warning("no embedding model could be loaded; vector search disabled")
-        return None, None
+            loaded = load_first(
+                _candidate_models(),
+                lambda model_id, local: TextEmbedding(
+                    model_name=model_id, cache_dir=cache_dir, local_files_only=local
+                ),
+            )
+        except Exception as exc:
+            log.warning("fastembed is not usable: %s", exc)
+            loaded = None
+        if loaded is None:
+            # Leave _model None so callers degrade to lexical-only search.
+            log.warning("no embedding model could be loaded; vector search disabled")
+            _cooldown.start()
+            return None, None
+        _model, _model_id = loaded
+        _backend = "fastembed"
+        _cooldown.clear()
+        log.info("embedder loaded: %s", _model_id)
+        return _model, _backend
 
 
 def _is_e5() -> bool:
@@ -195,9 +206,18 @@ def is_loaded() -> bool:
     Lets callers (graph nodes) warn the UI before a first-use load that may
     download weights from HuggingFace (~2.3 GB) — without forcing the load
     themselves. ``False`` means the next embed call will load (and possibly
-    download) the model. See ``graph.events.model_load_pending``.
+    download) the model.
     """
     return _model is not None
+
+
+def load() -> bool:
+    """Load (and on first use download) the model. False when there is none; blocks."""
+    try:
+        return _load()[0] is not None
+    except Exception as exc:
+        log.warning("embedder load failed: %s", exc)
+        return False
 
 
 def warm_up() -> bool:
