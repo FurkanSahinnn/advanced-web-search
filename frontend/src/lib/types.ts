@@ -558,8 +558,15 @@ export interface RunPausedData {
   resume_at: string | null;
 }
 
+// What a run can warn about besides a failed model call.
+export type LLMWarningKind =
+  | LLMErrorKind
+  | "budget"
+  | "embeddings"
+  | "reranker";
+
 export interface LLMWarningData {
-  kind: LLMErrorKind;
+  kind: LLMWarningKind;
   message: string;
   provider: string;
 }

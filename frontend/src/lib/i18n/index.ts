@@ -41,6 +41,12 @@ export function t(key: string, lang: Lang, params?: TParams): string {
   return text.replace(/\{(\w+)\}/g, (m, name) => String(params[name] ?? m));
 }
 
+/** For keys built from a value of the backend, which may be newer than us. */
+export function tOr(t: T, key: string, fallback: string): string {
+  const text = t(key);
+  return text === key ? fallback : text;
+}
+
 const listeners = new Set<(l: Lang) => void>();
 
 function readLang(): Lang {

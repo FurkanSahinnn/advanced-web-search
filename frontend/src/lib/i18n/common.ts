@@ -64,6 +64,12 @@ export const common = messages({
     "llmError.bad_request": "İstek kabul edilmedi",
     "llmError.server": "Sağlayıcı tarafında hata",
     "llmError.unknown": "Yanıt alınamadı",
+    "llmError.budget":
+      "Bu araştırmanın çağrı sınırına yaklaşıldı, isteğe bağlı bazı kalite adımları atlanıyor",
+    "llmError.embeddings":
+      "Yerel arama modeli yüklenemedi, kaynaklar yalnızca kelimelere göre aranıyor. Başka sözcüklerle ya da başka dilde yazılmış eşleşmeler kaçabilir",
+    "llmError.reranker":
+      "Sıralama modeli yüklenemedi, kaynaklar ortak kelimelere göre sıralanıyor. Sıralama daha az isabetli",
   },
   en: {
     "app.title": "Advanced Web Search",
@@ -127,5 +133,11 @@ export const common = messages({
     "llmError.bad_request": "The request was rejected",
     "llmError.server": "Error on the provider's side",
     "llmError.unknown": "No answer",
+    "llmError.budget":
+      "Close to this run's call limit, so some optional quality steps are skipped",
+    "llmError.embeddings":
+      "The local search model could not be loaded, so sources are searched by words only. Matches in other wordings or languages may be missed",
+    "llmError.reranker":
+      "The ranking model could not be loaded, so sources are ranked by shared words, which is less accurate",
   },
 });

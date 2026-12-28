@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
-import { eventText, localMessage } from "../lib/events";
+import { eventText, localMessage, nodeLabel } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { usageText } from "../lib/usage";
 import { Spinner } from "./ui/spinner";
@@ -205,7 +205,7 @@ export function AgentTrace({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium text-[var(--color-fg)]">
-                    {t(`node.${g.node}`)}
+                    {nodeLabel(g.node, t)}
                   </span>
                   {isActive && (
                     <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">

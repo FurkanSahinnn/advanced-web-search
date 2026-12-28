@@ -1,5 +1,6 @@
-import type { T } from "./i18n";
-import type { ResearchEvent } from "./types";
+import { llmErrorTitle } from "./errors";
+import { tOr, type T } from "./i18n";
+import type { LLMWarningKind, ResearchEvent } from "./types";
 
 // The backend writes its event messages in English. What a person should be
 // able to read is translated here; technical log lines stay as they are.
@@ -15,6 +16,10 @@ const MESSAGES: Rule[] = [
   [/^The provider rejected the request\.$/, "llmError.bad_request"],
   [/^The provider had an internal error\.$/, "llmError.server"],
   [/^The model call failed\.$/, "llmError.unknown"],
+  // Consequences the warning's title already states
+  [/^The limit of \d+ model calls for this run is nearly used up\./, "llmError.budget"],
+  [/^The embedding model could not be loaded\./, "llmError.embeddings"],
+  [/^The reranker model could not be loaded\./, "llmError.reranker"],
   // Progress
   [/^Retrieving sources \(round (\d+)\)$/, "event.retrieving", "round"],
   [/^Searching GitHub \((\d+) queries\)$/, "event.searchingGithub", "n"],
@@ -59,7 +64,10 @@ export function localMessage(message: string, t: T): string {
   return knownMessage(message, t) ?? message;
 }
 
-const has = (key: string, t: T) => t(key) !== key;
+/** The name of a step; a step newer than this interface keeps its own name. */
+export function nodeLabel(node: string, t: T): string {
+  return tOr(t, `node.${node}`, node.replace(/_/g, " "));
+}
 
 /** One line for a trace event, in the UI language where the event is known. */
 export function eventText(ev: ResearchEvent, t: T): string {
@@ -70,18 +78,14 @@ export function eventText(ev: ResearchEvent, t: T): string {
 
   const data = ev.data ?? {};
   switch (ev.type) {
-    case "node_started": {
-      const key = `event.start.${ev.node}`;
-      return has(key, t) ? t(key) : raw || t("event.started");
-    }
+    case "node_started":
+      return tOr(t, `event.start.${ev.node}`, raw || t("event.started"));
     case "node_finished":
       return raw || t("event.done");
     case "run_started":
       return t("event.runStarted");
-    case "status": {
-      const key = `status.${data.status}`;
-      return has(key, t) ? t(key) : raw;
-    }
+    case "status":
+      return tOr(t, `status.${data.status}`, raw);
     case "plan":
     case "subtopic":
       return raw || data.subtopic?.question || t("event.planReady");
@@ -111,9 +115,13 @@ export function eventText(ev: ResearchEvent, t: T): string {
     case "report_reset":
       return t("event.reportReset");
     case "run_paused":
-      return t(`pause.title.${data.reason ?? "interrupted"}`);
+      return tOr(
+        t,
+        `pause.title.${data.reason ?? "interrupted"}`,
+        t("status.paused"),
+      );
     case "llm_warning":
-      return t(`llmError.${data.kind ?? "unknown"}`);
+      return llmErrorTitle(data.kind as LLMWarningKind | undefined, t);
     case "run_finished":
       return data.status === "error"
         ? t("run.error")

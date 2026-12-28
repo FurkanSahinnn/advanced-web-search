@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
+import { nodeLabel } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { cn } from "../lib/cn";
 import { Spinner } from "./ui/spinner";
@@ -102,7 +103,7 @@ export function RepoTrace({
             ) : (
               <Icon size={13} />
             )}
-            {t(`node.${node}`)}
+            {nodeLabel(node, t)}
           </div>
         );
       })}

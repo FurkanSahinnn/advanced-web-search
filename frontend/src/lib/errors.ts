@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
-import type { T } from "./i18n";
-import type { LLMErrorKind, ProbeResult } from "./types";
+import { tOr, type T } from "./i18n";
+import type { LLMWarningKind, ProbeResult } from "./types";
 
 /** Message for a failed request, in the UI language where we know the cause. */
 export function errorText(e: unknown, t: T): string {
@@ -10,8 +10,8 @@ export function errorText(e: unknown, t: T): string {
   return e instanceof Error && e.message ? e.message : t("common.error");
 }
 
-export function llmErrorTitle(kind: LLMErrorKind | null | undefined, t: T) {
-  return t(`llmError.${kind ?? "unknown"}`);
+export function llmErrorTitle(kind: LLMWarningKind | null | undefined, t: T) {
+  return tOr(t, `llmError.${kind ?? "unknown"}`, t("llmError.unknown"));
 }
 
 /** A thrown request error in the shape of a failed Test result. */

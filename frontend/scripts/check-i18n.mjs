@@ -1,6 +1,7 @@
 // Finds dictionary problems the type checker cannot see: keys nothing uses,
-// keys that do not exist, translations whose {placeholders} differ, and text
-// written straight into JSX. Run with `pnpm check:i18n`.
+// keys that do not exist (also those built from a value, for every value it can
+// have), translations whose {placeholders} differ, and text written straight
+// into JSX. Run with `pnpm check:i18n`.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -30,11 +31,11 @@ const TEXT_ATTRS = new Set([
 ]);
 const KEY = /^[a-z][A-Za-z0-9]*(\.[\w-]+)+$/;
 
-function filesIn(dir, out = []) {
+function filesIn(dir, ext = /\.tsx?$/, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, e.name);
-    if (e.isDirectory()) filesIn(file, out);
-    else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
+    if (e.isDirectory()) filesIn(file, ext, out);
+    else if (ext.test(e.name) && !/\.test\.tsx?$/.test(e.name))
       out.push(file);
   }
   return out;
@@ -95,9 +96,25 @@ function isWords(text) {
   return words.some((w) => !SAME_EVERYWHERE.has(w));
 }
 
+const TOO_MANY = 200;
+
+/** Every key a template can produce; null when a part of it is just a string. */
+function expand(node, checker) {
+  let keys = [node.head.text];
+  for (const span of node.templateSpans) {
+    const type = checker.getTypeAtLocation(span.expression);
+    const values = (type.isUnion() ? type.types : [type]).filter(
+      (t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)),
+    );
+    if (!values.length || !values.every((t) => t.isStringLiteral())) return null;
+    keys = keys.flatMap((k) => values.map((t) => k + t.value + span.literal.text));
+    if (keys.length > TOO_MANY) return null;
+  }
+  return keys;
+}
+
 /** What one source file uses and what it hardcodes. */
-export function scan(file, text) {
-  const sf = parse(file, text);
+export function scan(file, text, { sf = parse(file, text), checker } = {}) {
   const found = { literals: new Set(), patterns: [], calls: [], hardcoded: [] };
   const lines = text.split("\n");
   const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
@@ -143,9 +160,14 @@ export function scan(file, text) {
       n.expression.getText(sf) === "t" &&
       n.arguments[0]
     )
-      results(n.arguments[0], (node, value, pattern) =>
-        found.calls.push({ file, line: at(node) + 1, key: value, pattern }),
-      );
+      results(n.arguments[0], (node, value, pattern) => {
+        const line = at(node) + 1;
+        const keys =
+          checker && ts.isTemplateExpression(node) && expand(node, checker);
+        if (keys)
+          for (const key of keys) found.calls.push({ file, line, key });
+        else found.calls.push({ file, line, key: value, pattern });
+      });
     if (ts.isJsxText(n)) report(n, n.text);
     if (ts.isJsxExpression(n) && n.expression && !ts.isJsxAttribute(n.parent))
       results(n.expression, report);
@@ -164,10 +186,30 @@ export function scan(file, text) {
 const params = (text) =>
   [...new Set((text ?? "").match(/\{\w+\}/g) ?? [])].sort().join(" ");
 
+/**
+ * Keys built from names only the backend knows: its graph steps and the kinds of
+ * errors and warnings. They reach the interface as plain strings.
+ */
+export function backendKeys(pythonSources) {
+  const keys = new Map();
+  for (const [file, text] of pythonSources) {
+    for (const [, node] of text.matchAll(/emit\(\s*"node_started"[^)]*?node="(\w+)"/g)) {
+      keys.set(`node.${node}`, file);
+      keys.set(`event.start.${node}`, file);
+    }
+    for (const [, kind] of text.matchAll(/\bwarn\(\s*"(\w+)"/g))
+      keys.set(`llmError.${kind}`, file);
+    const kinds = /^ErrorKind = Literal\[([^\]]+)\]/m.exec(text)?.[1] ?? "";
+    for (const [, kind] of kinds.matchAll(/"(\w+)"/g))
+      keys.set(`llmError.${kind}`, file);
+  }
+  return keys;
+}
+
 /** All problems, as lines ready to print. */
-export function check(dictSources, codeSources) {
+export function check(dictSources, codeSources, backend = new Map()) {
   const dict = readDictionary(dictSources);
-  const scans = codeSources.map(([file, text]) => scan(file, text));
+  const scans = codeSources.map((source) => scan(...source));
   const literals = new Set(scans.flatMap((s) => [...s.literals]));
   const patterns = scans.flatMap((s) => s.patterns);
   const problems = [];
@@ -180,6 +222,8 @@ export function check(dictSources, codeSources) {
     if (!literals.has(key) && !patterns.some((p) => p.test(key)))
       problems.push(`${file}: "${key}" is not used`);
   }
+  for (const [key, file] of backend)
+    if (!dict.has(key)) problems.push(`${file}: no text for "${key}"`);
   for (const { calls, hardcoded } of scans) {
     for (const { file, line, key, pattern } of calls) {
       const known = pattern
@@ -195,13 +239,30 @@ export function check(dictSources, codeSources) {
 }
 
 function main() {
-  const src = path.join(ROOT, "src");
-  const read = (f) => [path.relative(ROOT, f), fs.readFileSync(f, "utf8")];
+  const { config } = ts.readConfigFile(
+    path.join(ROOT, "tsconfig.app.json"),
+    ts.sys.readFile,
+  );
+  const { fileNames, options } = ts.parseJsonConfigFileContent(config, ts.sys, ROOT);
+  const program = ts.createProgram(fileNames, options);
+  const checker = program.getTypeChecker();
+  const read = (f) => {
+    const sf = program.getSourceFile(f.split(path.sep).join("/"));
+    return [path.relative(ROOT, f), sf.text, { sf, checker }];
+  };
   const isDict = (f) => f.includes(`${path.sep}lib${path.sep}i18n${path.sep}`);
-  const files = filesIn(src);
+  const isEntry = (f) => f.endsWith(`${path.sep}index.ts`);
+  const files = filesIn(path.join(ROOT, "src"));
+  const python = path.resolve(ROOT, "../backend/advanced_web_search");
   const problems = check(
-    files.filter(isDict).map(read),
-    files.filter((f) => !isDict(f) || f.endsWith("index.ts")).map(read),
+    files.filter((f) => isDict(f) && !isEntry(f)).map(read),
+    files.filter((f) => !isDict(f) || isEntry(f)).map(read),
+    backendKeys(
+      filesIn(python, /\.py$/).map((f) => [
+        path.relative(ROOT, f),
+        fs.readFileSync(f, "utf8"),
+      ]),
+    ),
   );
   for (const p of problems) console.log(p);
   console.log(

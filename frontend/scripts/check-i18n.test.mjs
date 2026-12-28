@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { check, scan } from "./check-i18n.mjs";
+import { backendKeys, check, scan } from "./check-i18n.mjs";
 
 const dict = (tr, en = tr) => [
   ["dict.ts", `messages({ tr: ${JSON.stringify(tr)}, en: ${JSON.stringify(en)} })`],
@@ -37,4 +37,21 @@ it("finds text written into JSX, but not names, examples and symbols", () => {
      const d = <p>Lorem ipsum</p>;`,
   );
   expect(hardcoded.map((h) => h.text)).toEqual(["Close it", "Hello", "Saved"]);
+});
+
+it("asks for a text for every step and error kind of the backend", () => {
+  const keys = backendKeys([
+    ["n.py", 'emit("node_started", run_id,\n     node="gap_analyzer", message="x")\nwarn("budget", "...")'],
+    ["e.py", 'ErrorKind = Literal[\n    "auth", "server",\n]\n'],
+  ]);
+  expect([...keys.keys()]).toEqual([
+    "node.gap_analyzer",
+    "event.start.gap_analyzer",
+    "llmError.budget",
+    "llmError.auth",
+    "llmError.server",
+  ]);
+  expect(check(dict({}), [], new Map([["node.x", "n.py"]]))).toEqual([
+    'n.py: no text for "node.x"',
+  ]);
 });

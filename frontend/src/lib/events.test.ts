@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { event } from "../test/fixtures";
-import { eventText, knownMessage, localMessage } from "./events";
+import { llmErrorTitle } from "./errors";
+import { eventText, knownMessage, localMessage, nodeLabel } from "./events";
 import { t as translate, type T } from "./i18n";
+import type { LLMWarningKind } from "./types";
 
 const tr: T = (key, params) => translate(key, "tr", params);
 const en: T = (key, params) => translate(key, "en", params);
@@ -26,6 +28,13 @@ describe("backend messages in the UI language", () => {
     expect(knownMessage(raw, tr)).toBeNull();
     expect(localMessage(raw, tr)).toBe(raw);
   });
+});
+
+it("never shows a raw key for something newer than this interface", () => {
+  expect(llmErrorTitle("brand_new" as LLMWarningKind, tr)).toBe("Yanıt alınamadı");
+  expect(nodeLabel("fact_checker", tr)).toBe("fact checker");
+  for (const kind of ["budget", "embeddings", "reranker"] as const)
+    expect(llmErrorTitle(kind, tr)).not.toMatch(/llmError|Yanıt alınamadı/);
 });
 
 describe("eventText", () => {
