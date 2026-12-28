@@ -404,7 +404,7 @@ const tr: Dict = {
   "settings.roles": "Ajan rolleri",
   "settings.rolesHint":
     "Her rolü farklı bir backend'e atayabilirsin (bulut · yerel Ollama · kendi sunucun). Boş bırakırsan o rol aktif varsayılanı kullanır.",
-  "settings.role.default": "(varsayılan)",
+  "settings.role.default": "Varsayılan ({model})",
 
   "weights.relevance": "İlgi",
   "weights.authority": "Otorite",
@@ -955,7 +955,7 @@ const en: Dict = {
   "settings.roles": "Agent roles",
   "settings.rolesHint":
     "Assign each role to a different backend (cloud · local Ollama · your own server). Leave empty to use the active default.",
-  "settings.role.default": "(default)",
+  "settings.role.default": "Default ({model})",
 
   "weights.relevance": "Relevance",
   "weights.authority": "Authority",

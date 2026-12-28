@@ -220,6 +220,10 @@ export function useRunStream(runId: number | null): RunStreamState {
         if (t) setTokens((prev) => prev + t);
         break;
       }
+      case "report_reset":
+        // The stream broke off and is being written again from the start.
+        setTokens("");
+        break;
       case "report": {
         const r = ev.data?.report as ReportOut | undefined;
         if (r) {

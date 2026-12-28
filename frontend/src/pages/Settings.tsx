@@ -144,15 +144,20 @@ export function Settings() {
     setSaving(true);
     setSaved(false);
     setSaveError(null);
+    // Send only the roles that changed; null hands a role back to the default.
+    const changed: Partial<ModelMap> = {};
+    for (const role of ROLES) {
+      const next = modelMap[role]?.trim() || null;
+      if (next !== (settings?.model_map[role] ?? null)) changed[role] = next;
+    }
     const body: SettingsUpdate = {
-      model_map: modelMap,
+      ...(Object.keys(changed).length > 0 ? { model_map: changed } : {}),
       weights,
       require_approval: requireApproval,
       keep_threshold: keepThreshold,
     };
     try {
-      const updated = await api.patchSettings(body);
-      setSettings(updated);
+      applySettings(await api.patchSettings(body));
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     } catch (e) {
@@ -227,10 +232,7 @@ export function Settings() {
               {Array.from(
                 new Set([
                   ...modelOptions,
-                  "openrouter/anthropic/claude-haiku-4.5",
-                  "openrouter/openai/gpt-4o-mini",
-                  "openrouter/google/gemini-2.5-flash",
-                  "openrouter/deepseek/deepseek-chat",
+                  ...Object.values(settings.cloud_defaults),
                 ]),
               ).map((o) => (
                 <option key={o} value={o} />
@@ -257,7 +259,12 @@ export function Settings() {
                       }
                     }}
                   >
-                    <option value="">{t("settings.role.default")}</option>
+                    <option value="">
+                      {t("settings.role.default").replace(
+                        "{model}",
+                        settings.llm.default_model ?? "–",
+                      )}
+                    </option>
                     {roleOptions.map((o) => (
                       <option key={o.value} value={o.value}>
                         {o.label}
