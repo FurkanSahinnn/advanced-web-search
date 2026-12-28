@@ -415,6 +415,16 @@ def test_doctor(no_other_llm, fake_cli, capsys):
     assert "Codex: not installed" in out and "npm install -g @openai/codex" in out
 
 
+def test_doctor_does_not_name_a_model_nobody_chose(no_other_llm, fake_cli, capsys):
+    fake_cli.install("claude")
+    command_line.main(["doctor"])
+    assert "Selected model: none yet" in capsys.readouterr().out
+
+    vault.set_active_llm("ollama", model="qwen3:4b")
+    command_line.main(["doctor"])
+    assert "Selected model: ollama_chat/qwen3:4b (cannot be used right now)" in capsys.readouterr().out
+
+
 def test_doctor_without_any_model(no_other_llm, fake_cli, capsys):
     fake_cli.install("claude", "signed_out")
     assert command_line.main(["doctor"]) == 1
