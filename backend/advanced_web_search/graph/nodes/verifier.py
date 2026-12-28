@@ -25,10 +25,11 @@ from urllib.parse import urlsplit
 from ...config import depth_preset, get_settings
 from ...db import repositories
 from ...embeddings import embedder
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json, escalate, resolve
 from ...utils.http import check_url_alive, fetch_text
 from ...utils.text import extract_main_text
-from ..events import emit
+from ..events import emit, warn_llm
 
 _MAX_CITATIONS = 30
 # At most this many sources without stored text get a live full-text fetch during
@@ -271,7 +272,9 @@ async def _entail(
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ], temperature=temperature)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="verifier")
         raw = None
     obj: Any = raw
     if isinstance(raw, list):
@@ -306,7 +309,8 @@ async def _entail_consensus(claim: str, passage: str, *, votes: int = 1) -> tupl
     tally: dict[str, int] = {}
     quote_for: dict[str, str] = {}
     for r in results:
-        if isinstance(r, BaseException) or not isinstance(r, tuple):
+        reraise_blocking(r)
+        if not isinstance(r, tuple):
             continue
         verdict, quote = r
         tally[verdict] = tally.get(verdict, 0) + 1
@@ -366,8 +370,8 @@ async def _verify_support(
                 verdict = e_verdict
                 if e_quote:
                     quote = e_quote
-        except Exception:
-            pass
+        except Exception as exc:
+            reraise_blocking(exc)
 
     return verdict, support_score, (quote or best_passage)[:_QUOTE_CHARS]
 
@@ -533,6 +537,7 @@ async def verifier(state: dict) -> dict:
                              message=f"entail claim->source {source_id}: {support}"
                                      + (f" ({support_score:.2f})" if support_score is not None else ""))
             except Exception as exc:
+                reraise_blocking(exc)
                 errors.append(f"verifier: entailment failed for source {source_id}: {exc}")
 
             if citation_id is not None:

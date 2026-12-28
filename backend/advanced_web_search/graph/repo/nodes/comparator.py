@@ -14,9 +14,10 @@ import json
 from typing import Any
 
 from ....db import repositories
+from ....llm.errors import reraise_blocking
 from ....llm.provider import chat_json
 from ....utils.text import truncate
-from ...events import emit
+from ...events import emit, warn_llm
 
 
 def _coerce_comparison(raw: Any) -> dict:
@@ -73,6 +74,8 @@ async def comparator(state: dict) -> dict:
             {"role": "user", "content": user},
         ])
     except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="comparator")
         errors.append(f"comparator: chat_json failed: {exc}")
         raw = None
 

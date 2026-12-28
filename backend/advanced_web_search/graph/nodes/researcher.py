@@ -25,13 +25,14 @@ import dataclasses
 from ...config import depth_preset, get_settings
 from ...db import repositories
 from ...embeddings import reranker
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...retrieval import vector_store
 from ...retrieval.dedup import dedup_candidates
 from ...sources import fulltext, registry
 from ...utils.http import fetch_text
 from ...utils.text import detect_language, extract_main_text, truncate
-from ..events import emit, model_load_pending
+from ..events import emit, model_load_pending, warn_llm
 
 _FULLTEXT_WEB_LIMIT = 6
 _FULLTEXT_CHARS = 6000
@@ -79,8 +80,9 @@ async def expand_queries(
     when ``bilingual`` is on they additionally include a faithful translation
     into the OTHER language (tr<->en, detected from the question). Searching each
     variant and indexing the union feeds the existing RRF hybrid retrieval a
-    richer chunk corpus. Implemented via a single chat_json call; on ANY failure
-    returns just ``[question]``. Deduped and capped to ``n``.
+    richer chunk corpus. Implemented via a single chat_json call; on a failure
+    that does not block the run, returns just ``[question]``. Deduped and capped
+    to ``n``.
     """
     base = (question or "").strip()
     if not base:
@@ -125,7 +127,9 @@ async def expand_queries(
     ]
     try:
         raw = await chat_json(model_role, messages)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="researcher")
         return [base]
 
     variants: list[str] = []
@@ -171,7 +175,7 @@ async def _build_source_contexts(sources: list[dict], language: str) -> dict[int
     Every source starts with a free metadata line; the strongest
     ``_MAX_CONTEXTUALIZE`` are then enriched with an LLM-written one-liner via a
     SINGLE batched ``chat_json`` call (cheap — one call per subtopic, not one per
-    chunk). Fully defensive: any failure leaves the metadata fallback in place.
+    chunk). A failure that does not block the run leaves the metadata in place.
     """
     out: dict[int, str] = {}
     for s in sources:
@@ -207,7 +211,9 @@ async def _build_source_contexts(sources: list[dict], language: str) -> dict[int
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ])
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="researcher")
         return out
     items = raw.get("contexts") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
     if isinstance(items, list):
@@ -314,7 +320,8 @@ async def researcher(state: dict) -> dict:
                     q, language or "auto", max(query_variants, 2) if hint else query_variants,
                     bilingual, hint=hint,
                 )
-            except Exception:
+            except Exception as exc:
+                reraise_blocking(exc)
                 queries = [q]
         if not queries:
             queries = [q]
@@ -454,7 +461,8 @@ async def researcher(state: dict) -> dict:
         if contextual_on and collected:
             try:
                 contexts = await _build_source_contexts(collected, language or "auto")
-            except Exception:
+            except Exception as exc:
+                reraise_blocking(exc)
                 contexts = None
 
         if collected:
@@ -485,6 +493,7 @@ async def researcher(state: dict) -> dict:
         )
         for res in gathered:
             if isinstance(res, BaseException):
+                reraise_blocking(res)
                 errors.append(f"researcher: branch failed: {res}")
                 continue
             for d in res:

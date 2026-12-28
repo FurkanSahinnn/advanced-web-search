@@ -22,10 +22,11 @@ from ...config import (
     sanitize_report_languages,
 )
 from ...db import repositories
+from ...llm.errors import LLMError, reraise_blocking
 from ...llm.provider import chat, chat_json, chat_stream
 from ...retrieval import vector_store
 from ...utils.text import detect_language
-from ..events import emit
+from ..events import emit, warn_llm
 
 
 def _reflexion_block(notes: Any) -> str:
@@ -61,10 +62,7 @@ def _report_token_budget(state: dict) -> int:
     """Max output tokens for the streamed report.
 
     A persisted ``report_max_tokens`` setting wins (clamped to a sane range);
-    otherwise the active depth preset decides. The preset ceiling (8000) stays
-    within the output cap of EVERY default cloud provider — DeepSeek's 8192 is
-    the lowest — so a long report never trips a provider 400. See
-    config.DEPTH_PRESETS.
+    otherwise the active depth preset decides. See config.DEPTH_PRESETS.
     """
     try:
         override = repositories.get_setting("report_max_tokens")
@@ -203,38 +201,90 @@ async def synthesizer(state: dict) -> dict:
     emit("log", run_id, node="synthesizer",
          message=f"report languages: {', '.join(languages)}")
 
+    async def _stream_report(messages: list[dict], lang: str) -> str:
+        """Stream the report; a stream cut off half-way is started over once."""
+        for retry in (False, True):
+            text = ""
+            try:
+                async for tok in chat_stream("synthesizer", messages, max_tokens=report_max_tokens):
+                    text += tok
+                    emit("token", run_id, node="synthesizer", text=tok, language=lang)
+                return text
+            except Exception as exc:
+                reraise_blocking(exc)
+                if retry or not text:
+                    raise
+                warn_llm(exc, node="synthesizer", note="Starting the report over.")
+                emit("report_reset", run_id, node="synthesizer", language=lang)
+        return ""  # unreachable; keeps the return type honest
+
     async def _generate(lang: str, stream: bool) -> str:
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": _user_prompt(lang)},
         ]
-        text = ""
         if stream:
-            try:
-                async for tok in chat_stream("synthesizer", messages, max_tokens=report_max_tokens):
-                    if not tok:
-                        continue
-                    text += tok
-                    emit("token", run_id, node="synthesizer", text=tok, language=lang)
-            except Exception as exc:
-                errors.append(f"synthesizer[{lang}]: streaming failed: {exc}")
+            text = await _stream_report(messages, lang)
         else:
             emit("log", run_id, node="synthesizer",
                  message=f"writing {language_name(lang)} report in parallel…")
-            try:
-                text = await chat("synthesizer", messages, max_tokens=report_max_tokens)
-            except Exception as exc:
-                errors.append(f"synthesizer[{lang}]: generation failed: {exc}")
-        return text or ""
+            text = await chat("synthesizer", messages, max_tokens=report_max_tokens)
+        if not text.strip():
+            raise LLMError("server", "The model returned an empty report.")
+        return text.strip()
 
     results = await asyncio.gather(
         _generate(primary, True),
         *[_generate(lang, False) for lang in languages[1:]],
+        return_exceptions=True,
     )
     markdown_by_lang: dict[str, str] = {}
-    for lang, md in zip(languages, results):
-        md = (md or "").strip() or f"# {root_query}\n\n_No report could be generated._"
-        markdown_by_lang[lang] = md
+    failures: list[Exception] = []
+    for lang, res in zip(languages, results):
+        if isinstance(res, str):
+            markdown_by_lang[lang] = res
+        elif isinstance(res, Exception):
+            errors.append(f"synthesizer[{lang}]: generation failed: {res}")
+            failures.append(res)
+        else:
+            raise res  # CancelledError and friends
+
+    # The numbered source list (n == index+1) is what the LLM cites by [n];
+    # persist it as the report's [n]->source-id mapping so the UI can resolve a
+    # marker to the exact source and exports can number the bibliography to
+    # match the body. Same for every language (the markers are kept unchanged).
+    ref_ids = [s["id"] for s in numbered]
+
+    async def _stop_if_blocking(exc: Any) -> None:
+        """Re-raise a blocking failure, but keep the reports already written."""
+        if not (isinstance(exc, LLMError) and exc.blocking):
+            return
+        for i, (lang, md) in enumerate(markdown_by_lang.items()):
+            try:
+                await asyncio.to_thread(
+                    repositories.save_report, run_id, md, language=lang, ord=i, ref_ids=ref_ids,
+                )
+            except Exception:
+                pass
+        raise exc
+
+    for exc in failures:
+        await _stop_if_blocking(exc)
+    if not markdown_by_lang:
+        if state.get("report_markdown"):
+            # A corrective rewrite failed: the report from the previous pass stands.
+            warn_llm(failures[0], node="synthesizer", note="Keeping the previous report.")
+            return {"errors": errors}
+        raise failures[0]
+    for lang, res in zip(languages, results):
+        if isinstance(res, Exception):
+            warn_llm(res, node="synthesizer",
+                     note=f"The {language_name(lang)} report was skipped.")
+            if lang == primary:  # part of it may have been streamed already
+                emit("report_reset", run_id, node="synthesizer", language=lang)
+    # Languages that failed are left out rather than saved as an empty shell.
+    languages = list(markdown_by_lang)
+    primary = languages[0]
     report_markdown = markdown_by_lang[primary]   # primary drives claims + return state
 
     # --- reflect-then-revise (Self-Refine), preset-gated ---
@@ -261,6 +311,8 @@ async def synthesizer(state: dict) -> dict:
             ],
             return_exceptions=True,
         )
+        for rv in refined:
+            await _stop_if_blocking(rv)
         for lang, rv in zip(languages, refined):
             if isinstance(rv, str) and rv.strip():
                 markdown_by_lang[lang] = rv
@@ -289,6 +341,8 @@ async def synthesizer(state: dict) -> dict:
         ])
         claims = _coerce_list(raw)
     except Exception as exc:
+        await _stop_if_blocking(exc)
+        warn_llm(exc, node="synthesizer")
         errors.append(f"synthesizer: claim extraction failed: {exc}")
         claims = []
 
@@ -373,15 +427,6 @@ async def synthesizer(state: dict) -> dict:
         cited_scores = list(final_by_id.values())
     certainty = round(sum(cited_scores) / len(cited_scores), 4) if cited_scores else 0.0
 
-    # The numbered source list (n == index+1) is what the LLM cited by [n];
-    # persist it as the report's [n]->source-id mapping so the UI can resolve a
-    # marker to the exact source and exports can number the bibliography to
-    # match the body. Same for every language (the markers are kept unchanged).
-    # `numbered` is already built skipping id-less sources, so this never holds a
-    # None; the guard keeps that invariant explicit (a None would silently shift
-    # every later marker by one once the list is densified downstream).
-    ref_ids = [sid for s in numbered if (sid := s.get("id")) is not None]
-
     # --- distil consensus + disagreements per language (structured) ---
     # One small JSON pass per language, run concurrently. This is robust to
     # translated headings (a plain heading-scan misses non-English reports) and
@@ -391,6 +436,8 @@ async def synthesizer(state: dict) -> dict:
         *[_extract_consensus_disagreements(markdown_by_lang[lang], lang) for lang in languages],
         return_exceptions=True,
     )
+    for r in cd_raw:
+        await _stop_if_blocking(r)
     # A failed extraction for one language must not lose the reports for the
     # others (every markdown is already generated; only the summaries are at
     # stake), so coerce any exception to an empty pair.
@@ -451,8 +498,8 @@ async def _extract_consensus_disagreements(markdown: str, lang_code: str) -> tup
 
     A small structured LLM pass, so it is robust to translated section headings
     (a plain heading-scan only finds an English 'Consensus' heading and misses
-    non-English reports). Returns two short strings in ``lang_code``. On any
-    failure it falls back to a heading-scan for the consensus and an empty
+    non-English reports). Returns two short strings in ``lang_code``. On an
+    ordinary failure it falls back to a heading-scan for the consensus and an empty
     disagreements string, so a report always gets at least a best-effort value.
     """
     if not markdown:
@@ -478,7 +525,9 @@ async def _extract_consensus_disagreements(markdown: str, lang_code: str) -> tup
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ], max_tokens=400)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="synthesizer")
         raw = None
     consensus, disagreements = _coerce_cd(raw)
     if not consensus:
@@ -523,7 +572,9 @@ async def _reflect_revise(
             {"role": "system", "content": crit_system},
             {"role": "user", "content": crit_user},
         ], max_tokens=600)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="synthesizer")
         return markdown
 
     issues: list[str] = []
@@ -550,7 +601,9 @@ async def _reflect_revise(
             {"role": "system", "content": system},
             {"role": "user", "content": rev_user},
         ], max_tokens=max_tokens)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="synthesizer")
         return markdown
     revised = (revised or "").strip()
     # Guard: a good revision never guts the report. A drastically shorter result

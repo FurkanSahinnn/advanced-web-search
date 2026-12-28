@@ -14,9 +14,10 @@ import json
 from typing import Any
 
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...utils.text import truncate
-from ..events import emit
+from ..events import emit, warn_llm
 
 
 async def moderator(state: dict) -> dict:
@@ -56,8 +57,10 @@ async def moderator(state: dict) -> dict:
 
     try:
         raw = await chat_json("moderator", messages)
-    except Exception:
-        return {}
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="moderator")
+        return {"errors": [f"moderator: chat_json failed: {exc}"]}
 
     extra = _coerce_list(raw)
     if not extra:
