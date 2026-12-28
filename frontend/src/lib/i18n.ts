@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import * as settingsDict from "./i18n.settings";
 
 export type Lang = "tr" | "en";
 
@@ -12,7 +13,6 @@ const tr: Dict = {
   "nav.home": "Ana Sayfa",
   "nav.settings": "Ayarlar",
   "nav.about": "Proje Yapısı",
-  "nav.research": "Araştırma",
 
   "home.heroTitle": "Popülerlik değil, kanıt.",
   "home.heroSub":
@@ -59,11 +59,6 @@ const tr: Dict = {
   "home.value2d": "Akademik, ön-baskı ve web kaynaklarını tazelik için sıralar.",
   "home.value3": "Yüksek kalite",
   "home.value3d": "Otorite, kanıt türü ve atıf etkisine göre puanlanır.",
-
-  "banner.noModel":
-    "Araştırma için bir model gerekli — Ollama kurun ya da Ayarlar'dan bir API anahtarı ekleyin.",
-  "banner.noModel.link": "Ayarlar'a git",
-  "banner.dismiss": "Kapat",
 
   "run.error": "Çalıştırma hatası",
   "run.cancel": "Durdur",
@@ -144,7 +139,6 @@ const tr: Dict = {
   "repo.history": "Kayıtlı aramalar",
   "repo.noHistory": "Henüz arama yok.",
   "repo.filters": "Filtreler",
-  "repo.language": "Dil",
   "repo.minStars": "Min. yıldız",
   "repo.license": "Lisans",
   "repo.pushedAfter": "Şu tarihten sonra güncel",
@@ -280,8 +274,6 @@ const tr: Dict = {
   "common.copied": "Kopyalandı",
 
   "settings.title": "Ayarlar",
-  "settings.models": "Model Atamaları",
-  "settings.modelsHint": "Her ajan rolü için bir model id'si yazın. OpenRouter için 'openrouter/' önekini kullanın (ör. openrouter/deepseek/deepseek-chat). Değişikliğin geçerli olması için Kaydet'e basın.",
   "settings.role.planner": "Planlayıcı",
   "settings.role.moderator": "Moderatör",
   "settings.role.synthesizer": "Sentezleyici",
@@ -293,118 +285,17 @@ const tr: Dict = {
   "settings.requireApproval": "Plan onayı iste",
   "settings.requireApproval.desc":
     "Araştırma başlamadan önce planı (alt-soruları) durup onayına ve düzenlemene sunar.",
-  "settings.useLocalLlm": "Yerel LLM (Ollama) kullan",
-  "settings.useLocalLlmHint":
-    "Yerel Ollama taranmaz/kullanılmaz; yalnızca bulut anahtarları kullanılır.",
   "settings.keepThreshold": "Tutma eşiği",
   "settings.keepThreshold.desc":
     "Bir kaynağın tutulması için gereken minimum final skor; altındakiler elenir (0–1).",
-  "settings.maxSubtopics": "Maks. alt-soru",
-  "settings.resultsPerSource": "Kaynak başına sonuç",
-  "settings.comprehensiveness": "Arama derinliği / Kapsam",
-  "settings.comprehensivenessHint":
-    "Bir ön ayar seçin veya ince ayar değerlerini elle düzenleyin.",
-  "settings.depth": "Derinlik ön ayarı",
-  "settings.maxResearchRounds": "Maks. araştırma turu",
-  "settings.gapMinSources": "Boşluk için min. kaynak",
-  "settings.queryVariants": "Sorgu varyantları",
-  "settings.snowballTopK": "Snowball üst-K",
-  "settings.presetImplies": "Ön ayar değerleri",
-  "settings.preset.subtopics": "alt-konu",
-  "settings.preset.rounds": "tur",
-  "settings.preset.snowball": "snowball",
-  "settings.preset.bilingual": "çift-dilli",
-  "settings.preset.recursion": "özyineleme",
-  "settings.hardware": "Donanım",
-  "settings.recommended": "Önerilen yerel model",
-  "settings.totalRam": "Toplam RAM",
-  "settings.availableRam": "Kullanılabilir RAM",
-  "settings.cpu": "CPU çekirdeği",
-  "settings.localOptions": "Yerel model seçenekleri",
   "settings.fits": "Uygun",
   "settings.tooBig": "Yetersiz RAM",
-  "settings.providers": "Sağlayıcılar",
-  "settings.requiresKey": "Anahtar gerekli",
-  "settings.available": "Hazır",
-  "settings.unavailable": "Kapalı",
   "settings.save": "Kaydet",
   "settings.saving": "Kaydediliyor…",
   "settings.saved": "Kaydedildi",
-  "settings.custom": "Özel…",
-  "settings.none": "(yok)",
-  "settings.testConnection": "Bağlantıyı test et",
-  "settings.testing": "Test ediliyor…",
-  "settings.testOk": "Bağlantı başarılı",
-  "settings.testFailed": "Bağlantı başarısız",
 
-  "settings.provSection": "AI Modelleri & Sağlayıcılar",
-  "settings.provSectionHint":
-    "Bulut anahtarları, yerel modeller ve kendi sunucun. API anahtarları şifreli kasada saklanır ve repoya gitmez.",
-  "settings.statusLabel": "Durum",
-  "settings.modeNone": "Yapılandırılmamış",
-  "settings.activeBackend": "Aramalarda hangi AI kullanılsın?",
-  "settings.backendAuto": "Otomatik (anahtar varsa bulut, yoksa yerel)",
-  "settings.backendCloud": "Bulut sağlayıcı",
-  "settings.backendOllama": "Kendi bilgisayarım (Ollama)",
-  "settings.backendCustom": "Kendi sunucum (OpenAI-uyumlu)",
-  "settings.applyConnection": "Bağlantı ayarlarını kaydet",
-  "settings.applied": "Kaydedildi",
-
-  "settings.vault": "Şifreli kasa",
-  "settings.vaultSetupHint":
-    "Bulut API anahtarlarını şifreli saklamak için bir ana parola belirle. Parola hiçbir yere kaydedilmez; her açılışta kilidi açman gerekir.",
-  "settings.vaultMasterPassword": "Ana parola",
-  "settings.vaultConfirmPassword": "Ana parola (tekrar)",
-  "settings.vaultSetBtn": "Kasayı oluştur",
-  "settings.vaultLocked": "Kasa kilitli",
-  "settings.vaultLockedHint": "Saklı anahtarları kullanmak için ana parolayı gir.",
-  "settings.vaultUnlock": "Kilidi aç",
-  "settings.vaultUnlocking": "Açılıyor…",
-  "settings.vaultLock": "Kilitle",
-  "settings.vaultUnlocked": "Kasa açık",
-  "settings.vaultWrongPassword": "Ana parola yanlış",
-  "settings.vaultChangePassword": "Parolayı değiştir",
-  "settings.vaultOldPassword": "Eski parola",
-  "settings.vaultNewPassword": "Yeni parola",
-  "settings.vaultReset": "Kasayı sıfırla",
-  "settings.vaultResetConfirm":
-    "Tüm saklı API anahtarları kalıcı olarak silinecek. Emin misin?",
-  "settings.vaultPasswordMismatch": "Parolalar eşleşmiyor",
-  "settings.vaultPasswordShort": "Parola en az 8 karakter olmalı",
-
-  "settings.cloudProviders": "Bulut sağlayıcılar",
-  "settings.cloudProvidersHint":
-    "Bir API anahtarı yapıştır ve Doğrula'ya bas. Doğrulanan anahtar şifreli kasaya kaydedilir.",
-  "settings.unlockToManage": "Anahtarları girmek için önce kasanın kilidini aç.",
-  "settings.apiKeyPlaceholder": "API anahtarını yapıştır",
-  "settings.verify": "Doğrula",
-  "settings.verifying": "Doğrulanıyor…",
-  "settings.valid": "Geçerli",
-  "settings.invalid": "Geçersiz",
   "settings.stored": "Kayıtlı",
-  "settings.keyFromEnv": ".env'den",
-  "settings.change": "Değiştir",
-  "settings.activeProviderLabel": "Aktif sağlayıcı",
 
-  "settings.localOllama": "Kendi bilgisayarım (Ollama)",
-  "settings.ollamaUrl": "Ollama adresi",
-  "settings.connect": "Bağlan",
-  "settings.connected": "Bağlandı",
-  "settings.modelsFound": "model bulundu",
-  "settings.notConnected": "Bağlanılamadı",
-  "settings.localModelLabel": "Model",
-  "settings.autoBySize": "Otomatik (RAM'e göre)",
-
-  "settings.customServer": "Kendi sunucum (OpenAI-uyumlu)",
-  "settings.customServerHint": "LM Studio · llama.cpp · vLLM · TGI",
-  "settings.serverUrl": "Sunucu adresi",
-  "settings.modelName": "Model adı",
-  "settings.apiKeyOptional": "API anahtarı (varsa)",
-
-  "settings.roles": "Ajan rolleri",
-  "settings.rolesHint":
-    "Her rolü farklı bir backend'e atayabilirsin (bulut · yerel Ollama · kendi sunucun). Boş bırakırsan o rol aktif varsayılanı kullanır.",
-  "settings.role.default": "Varsayılan ({model})",
 
   "weights.relevance": "İlgi",
   "weights.authority": "Otorite",
@@ -564,7 +455,6 @@ const en: Dict = {
   "nav.home": "Home",
   "nav.settings": "Settings",
   "nav.about": "Project Structure",
-  "nav.research": "Research",
 
   "home.heroTitle": "Evidence, not popularity.",
   "home.heroSub":
@@ -611,11 +501,6 @@ const en: Dict = {
   "home.value2d": "Ranks academic, preprint and web sources for freshness.",
   "home.value3": "High quality",
   "home.value3d": "Scored by authority, evidence type and citation impact.",
-
-  "banner.noModel":
-    "A model is required for research — install Ollama or add an API key in Settings.",
-  "banner.noModel.link": "Go to Settings",
-  "banner.dismiss": "Dismiss",
 
   "run.error": "Run error",
   "run.cancel": "Cancel",
@@ -695,7 +580,6 @@ const en: Dict = {
   "repo.history": "Saved searches",
   "repo.noHistory": "No searches yet.",
   "repo.filters": "Filters",
-  "repo.language": "Language",
   "repo.minStars": "Min. stars",
   "repo.license": "License",
   "repo.pushedAfter": "Pushed after",
@@ -831,8 +715,6 @@ const en: Dict = {
   "common.copied": "Copied",
 
   "settings.title": "Settings",
-  "settings.models": "Model Assignments",
-  "settings.modelsHint": "Type a model id for each agent role. For OpenRouter use the 'openrouter/' prefix (e.g. openrouter/deepseek/deepseek-chat). Click Save to apply.",
   "settings.role.planner": "Planner",
   "settings.role.moderator": "Moderator",
   "settings.role.synthesizer": "Synthesizer",
@@ -844,118 +726,17 @@ const en: Dict = {
   "settings.requireApproval": "Require plan approval",
   "settings.requireApproval.desc":
     "Pauses before research so you can review and edit the plan (sub-questions) first.",
-  "settings.useLocalLlm": "Use local LLM (Ollama)",
-  "settings.useLocalLlmHint":
-    "Local Ollama is not probed or used; only cloud keys are used.",
   "settings.keepThreshold": "Keep threshold",
   "settings.keepThreshold.desc":
     "Minimum final score a source needs to be kept; anything lower is dropped (0–1).",
-  "settings.maxSubtopics": "Max sub-questions",
-  "settings.resultsPerSource": "Results per source",
-  "settings.comprehensiveness": "Search depth / Comprehensiveness",
-  "settings.comprehensivenessHint":
-    "Pick a preset or fine-tune the values manually.",
-  "settings.depth": "Depth preset",
-  "settings.maxResearchRounds": "Max research rounds",
-  "settings.gapMinSources": "Min sources per gap",
-  "settings.queryVariants": "Query variants",
-  "settings.snowballTopK": "Snowball top-K",
-  "settings.presetImplies": "Preset values",
-  "settings.preset.subtopics": "subtopics",
-  "settings.preset.rounds": "rounds",
-  "settings.preset.snowball": "snowball",
-  "settings.preset.bilingual": "bilingual",
-  "settings.preset.recursion": "recursion",
-  "settings.hardware": "Hardware",
-  "settings.recommended": "Recommended local model",
-  "settings.totalRam": "Total RAM",
-  "settings.availableRam": "Available RAM",
-  "settings.cpu": "CPU cores",
-  "settings.localOptions": "Local model options",
   "settings.fits": "Fits",
   "settings.tooBig": "Not enough RAM",
-  "settings.providers": "Providers",
-  "settings.requiresKey": "Requires key",
-  "settings.available": "Ready",
-  "settings.unavailable": "Off",
   "settings.save": "Save",
   "settings.saving": "Saving…",
   "settings.saved": "Saved",
-  "settings.custom": "Custom…",
-  "settings.none": "(none)",
-  "settings.testConnection": "Test connection",
-  "settings.testing": "Testing…",
-  "settings.testOk": "Connection OK",
-  "settings.testFailed": "Connection failed",
 
-  "settings.provSection": "AI Models & Providers",
-  "settings.provSectionHint":
-    "Cloud keys, local models and your own server. API keys are stored in an encrypted vault and never reach the repo.",
-  "settings.statusLabel": "Status",
-  "settings.modeNone": "Not configured",
-  "settings.activeBackend": "Which AI should run your searches?",
-  "settings.backendAuto": "Automatic (cloud if a key exists, else local)",
-  "settings.backendCloud": "Cloud provider",
-  "settings.backendOllama": "My computer (Ollama)",
-  "settings.backendCustom": "My own server (OpenAI-compatible)",
-  "settings.applyConnection": "Save connection settings",
-  "settings.applied": "Saved",
-
-  "settings.vault": "Encrypted vault",
-  "settings.vaultSetupHint":
-    "Set a master password to store cloud API keys encrypted. The password is never saved; you unlock once per startup.",
-  "settings.vaultMasterPassword": "Master password",
-  "settings.vaultConfirmPassword": "Master password (again)",
-  "settings.vaultSetBtn": "Create vault",
-  "settings.vaultLocked": "Vault locked",
-  "settings.vaultLockedHint": "Enter the master password to use stored keys.",
-  "settings.vaultUnlock": "Unlock",
-  "settings.vaultUnlocking": "Unlocking…",
-  "settings.vaultLock": "Lock",
-  "settings.vaultUnlocked": "Vault unlocked",
-  "settings.vaultWrongPassword": "Wrong master password",
-  "settings.vaultChangePassword": "Change password",
-  "settings.vaultOldPassword": "Old password",
-  "settings.vaultNewPassword": "New password",
-  "settings.vaultReset": "Reset vault",
-  "settings.vaultResetConfirm":
-    "All stored API keys will be permanently deleted. Are you sure?",
-  "settings.vaultPasswordMismatch": "Passwords do not match",
-  "settings.vaultPasswordShort": "Password must be at least 8 characters",
-
-  "settings.cloudProviders": "Cloud providers",
-  "settings.cloudProvidersHint":
-    "Paste an API key and click Verify. A verified key is stored in the encrypted vault.",
-  "settings.unlockToManage": "Unlock the vault first to enter keys.",
-  "settings.apiKeyPlaceholder": "Paste API key",
-  "settings.verify": "Verify",
-  "settings.verifying": "Verifying…",
-  "settings.valid": "Valid",
-  "settings.invalid": "Invalid",
   "settings.stored": "Stored",
-  "settings.keyFromEnv": "from .env",
-  "settings.change": "Change",
-  "settings.activeProviderLabel": "Active provider",
 
-  "settings.localOllama": "My computer (Ollama)",
-  "settings.ollamaUrl": "Ollama address",
-  "settings.connect": "Connect",
-  "settings.connected": "Connected",
-  "settings.modelsFound": "models found",
-  "settings.notConnected": "Could not connect",
-  "settings.localModelLabel": "Model",
-  "settings.autoBySize": "Automatic (by RAM)",
-
-  "settings.customServer": "My own server (OpenAI-compatible)",
-  "settings.customServerHint": "LM Studio · llama.cpp · vLLM · TGI",
-  "settings.serverUrl": "Server address",
-  "settings.modelName": "Model name",
-  "settings.apiKeyOptional": "API key (if any)",
-
-  "settings.roles": "Agent roles",
-  "settings.rolesHint":
-    "Assign each role to a different backend (cloud · local Ollama · your own server). Leave empty to use the active default.",
-  "settings.role.default": "Default ({model})",
 
   "weights.relevance": "Relevance",
   "weights.authority": "Authority",
@@ -1108,24 +889,47 @@ const en: Dict = {
     "Add a new UI language in i18n.ts, or improve the source scoring.",
 };
 
-const dicts: Record<Lang, Dict> = { tr, en };
+const dicts: Record<Lang, Dict> = {
+  tr: { ...tr, ...settingsDict.tr },
+  en: { ...en, ...settingsDict.en },
+};
 
-export function t(key: string, lang: Lang): string {
-  return dicts[lang]?.[key] ?? tr[key] ?? key;
+export type TParams = Record<string, string | number>;
+export type T = (key: string, params?: TParams) => string;
+
+export function t(key: string, lang: Lang, params?: TParams): string {
+  const text = dicts[lang]?.[key] ?? dicts.tr[key] ?? key;
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (m, name) => String(params[name] ?? m));
 }
 
 const listeners = new Set<(l: Lang) => void>();
 
 function readLang(): Lang {
-  if (typeof localStorage === "undefined") return "tr";
-  const v = localStorage.getItem(LS_KEY);
-  return v === "en" ? "en" : "tr";
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(LS_KEY);
+  } catch {
+    /* storage can be blocked */
+  }
+  if (saved === "tr" || saved === "en") return saved;
+  const preferred = typeof navigator === "undefined" ? "" : navigator.language;
+  return preferred.toLowerCase().startsWith("tr") ? "tr" : "en";
 }
+
+function applyToDocument(l: Lang) {
+  if (typeof document === "undefined") return;
+  document.documentElement.lang = l;
+  document.title = `${t("app.title", l)} — ${t("app.tagline", l)}`;
+}
+
+// index.html ships with one fixed language; correct it before the first render.
+applyToDocument(readLang());
 
 export function useLang(): {
   lang: Lang;
   setLang: (l: Lang) => void;
-  t: (key: string) => string;
+  t: T;
 } {
   const [lang, setLangState] = useState<Lang>(readLang);
 
@@ -1143,14 +947,15 @@ export function useLang(): {
     } catch {
       /* ignore */
     }
-    if (typeof document !== "undefined") {
-      document.documentElement.lang = l;
-    }
+    applyToDocument(l);
     setLangState(l);
     listeners.forEach((fn) => fn(l));
   }, []);
 
-  const translate = useCallback((key: string) => t(key, lang), [lang]);
+  const translate = useCallback<T>(
+    (key, params) => t(key, lang, params),
+    [lang],
+  );
 
   return { lang, setLang, t: translate };
 }

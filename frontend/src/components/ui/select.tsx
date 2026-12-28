@@ -10,7 +10,7 @@ export const Select = forwardRef<
     <select
       ref={ref}
       className={cn(
-        "h-10 w-full appearance-none rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] pl-3 pr-9 text-sm text-[var(--color-fg)] transition-colors focus:border-[var(--color-accent)] focus:outline-none disabled:opacity-50",
+        "h-10 w-full appearance-none rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] pl-3 pr-9 text-sm text-[var(--color-fg)] transition-colors focus:border-[var(--color-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] disabled:opacity-50",
         className,
       )}
       {...props}

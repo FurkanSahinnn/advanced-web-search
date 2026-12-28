@@ -16,6 +16,8 @@
   --color-accent: #5B4BE6;
   --color-accent-fg: #ffffff;
   --color-accent-soft: #1e1b4b;
+  /* The accent itself is too dark for small text on dark surfaces. */
+  --color-accent-text: #aca4ff;
 
   --color-info: #38bdf8;
   --color-warn: #f59e0b;

@@ -1,0 +1,231 @@
+import type { T } from "./i18n";
+import type {
+  ActiveLLM,
+  CliId,
+  CliModelInfo,
+  CliProviderStatus,
+  ModelMap,
+  SettingsOut,
+} from "./types";
+
+export const CLI_IDS: readonly CliId[] = ["claude", "codex", "opencode"];
+
+const CLI_LABEL: Record<CliId, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
+
+export const CLOUD_LABEL: Record<string, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  gemini: "Google Gemini",
+  groq: "Groq",
+  deepseek: "DeepSeek",
+  openrouter: "OpenRouter",
+};
+
+export const ROLES: readonly (keyof ModelMap)[] = [
+  "planner",
+  "moderator",
+  "synthesizer",
+  "verifier",
+  "repo_planner",
+  "repo_explainer",
+];
+
+export const EMPTY_MODEL_MAP: ModelMap = {
+  planner: null,
+  moderator: null,
+  synthesizer: null,
+  verifier: null,
+  repo_planner: null,
+  repo_explainer: null,
+};
+
+export function isCliId(s: string | null | undefined): s is CliId {
+  return CLI_IDS.includes(s as CliId);
+}
+
+export function cliLabel(id: string): string {
+  return isCliId(id) ? CLI_LABEL[id] : id;
+}
+
+/** The CLI an event or an error names ("claude", "cli/claude/…", "Claude Code"). */
+export function cliFromProvider(provider?: string | null): CliId | null {
+  const name = (provider ?? "").toLowerCase().replace(/^cli[/:]/, "");
+  return (
+    CLI_IDS.find(
+      (id) =>
+        name === id ||
+        name.startsWith(`${id}/`) ||
+        name === CLI_LABEL[id].toLowerCase(),
+    ) ?? null
+  );
+}
+
+export function providerLabel(provider: string): string {
+  const cli = cliFromProvider(provider);
+  if (cli) return CLI_LABEL[cli];
+  if (provider === "ollama" || provider === "ollama_chat") return "Ollama";
+  return CLOUD_LABEL[provider] ?? provider;
+}
+
+// ----- "cli/<cli>/<model>[#<effort>]" -----
+
+export interface CliModelId {
+  cli: CliId;
+  model: string | null; // null = the CLI's own default
+  effort: string | null;
+}
+
+export function parseCliModel(id: string): CliModelId | null {
+  const m = /^cli\/([^/]+)\/([^#]+)(?:#(.+))?$/.exec(id.trim());
+  if (!m || !isCliId(m[1])) return null;
+  return {
+    cli: m[1],
+    model: m[2] === "default" ? null : m[2],
+    effort: m[3] ?? null,
+  };
+}
+
+export function formatCliModel({ cli, model, effort }: CliModelId): string {
+  return `cli/${cli}/${model || "default"}${effort ? `#${effort}` : ""}`;
+}
+
+/** The reported entry for a chosen model; null model = the CLI's default. */
+export function findCliModel(
+  status: CliProviderStatus | undefined,
+  model: string | null,
+): CliModelInfo | undefined {
+  return status?.models.find((m) => (model ? m.id === model : m.is_default));
+}
+
+export function effortLabel(effort: string, t: T): string {
+  const key = `effort.${effort}`;
+  const label = t(key);
+  return label === key ? effort : label;
+}
+
+/** Human-readable name of any model id: "Claude Code · Opus (high effort)". */
+export function describeModel(
+  id: string,
+  clis: CliProviderStatus[] | null,
+  t: T,
+): string {
+  const cli = parseCliModel(id);
+  if (cli) {
+    const status = clis?.find((c) => c.id === cli.cli);
+    const model =
+      findCliModel(status, cli.model)?.label ||
+      cli.model ||
+      t("model.cliDefault");
+    const effort = cli.effort
+      ? ` (${t("model.effortSuffix", { effort: effortLabel(cli.effort, t) })})`
+      : "";
+    return `${CLI_LABEL[cli.cli]} · ${model}${effort}`;
+  }
+  const [prefix, ...rest] = id.split("/");
+  if (rest.length === 0) return id;
+  if (prefix === "custom")
+    return `${t("providers.customShort")} · ${rest.join("/")}`;
+  if (prefix === "ollama_chat" || CLOUD_LABEL[prefix])
+    return `${providerLabel(prefix)} · ${rest.join("/")}`;
+  return id;
+}
+
+/** i18n key of the reason a model cannot be used right now; null = fine. */
+export function modelProblem(
+  id: string,
+  settings: SettingsOut,
+  clis: CliProviderStatus[] | null,
+): string | null {
+  const cli = parseCliModel(id);
+  if (cli) {
+    const state = clis?.find((c) => c.id === cli.cli)?.state;
+    return !state || state === "ready" || state === "checking"
+      ? null
+      : `cli.state.${state}`;
+  }
+  const [prefix, ...rest] = id.split("/");
+  if (prefix === "custom")
+    return settings.custom_endpoint.base_url ? null : "providers.notConfigured";
+  if (prefix === "ollama_chat") {
+    if (!settings.llm.ollama_available) return "providers.ollamaDown";
+    return settings.llm.ollama_models.includes(rest.join("/"))
+      ? null
+      : "providers.modelMissing";
+  }
+  const cloud = settings.providers.find(
+    (p) => p.kind === "cloud" && p.name === prefix,
+  );
+  return cloud && !cloud.available ? "providers.noKey" : null;
+}
+
+// ----- Which backend research uses -----
+
+export interface BackendOption {
+  value: string; // "auto" | "ollama" | "custom" | "cloud:<name>" | "cli:<id>"
+  label: string;
+  active: ActiveLLM;
+}
+
+export function backendValue({ kind, provider }: ActiveLLM): string {
+  return provider && (kind === "cloud" || kind === "cli")
+    ? `${kind}:${provider}`
+    : kind;
+}
+
+export function activeFor(
+  kind: ActiveLLM["kind"],
+  provider: string | null = null,
+  model: string | null = null,
+  effort: string | null = null,
+): ActiveLLM {
+  return { kind, provider, model, effort };
+}
+
+/** Every backend that would work if it were picked now. */
+export function usableBackends(
+  settings: SettingsOut,
+  clis: CliProviderStatus[] | null,
+  t: T,
+): BackendOption[] {
+  const out: BackendOption[] = [];
+  for (const c of clis ?? [])
+    if (c.state === "ready")
+      out.push({
+        value: `cli:${c.id}`,
+        label: cliLabel(c.id),
+        active: activeFor("cli", c.id),
+      });
+  if (settings.llm.ollama_available)
+    out.push({
+      value: "ollama",
+      label: "Ollama",
+      active: activeFor("ollama"),
+    });
+  if (settings.custom_endpoint.base_url && settings.custom_endpoint.model)
+    out.push({
+      value: "custom",
+      label: t("providers.custom"),
+      active: activeFor("custom"),
+    });
+  for (const p of settings.providers)
+    if (p.kind === "cloud" && p.available)
+      out.push({
+        value: `cloud:${p.name}`,
+        label: providerLabel(p.name),
+        active: activeFor("cloud", p.name),
+      });
+  return out;
+}
+
+/** The CLI research runs on by default, if any. */
+export function activeCliStatus(
+  settings: SettingsOut | null,
+  clis: CliProviderStatus[] | null,
+): CliProviderStatus | undefined {
+  const { kind, provider } = settings?.active_llm ?? {};
+  return kind === "cli" ? clis?.find((c) => c.id === provider) : undefined;
+}
