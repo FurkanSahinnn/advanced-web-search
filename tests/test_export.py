@@ -94,6 +94,12 @@ def test_csl_json():
     assert second["DOI"] == "10.1234/a_b&c"
 
 
+def test_csl_ids_are_unique():
+    # A reference manager keeps only one of several entries with the same id.
+    pages = [{"id": i, "title": f"Page {i}", "provider": "tavily", "published_date": "2025"} for i in range(30)]
+    assert len({item["id"] for item in json.loads(export.to_csl_json(pages))}) == 30
+
+
 @pytest.mark.parametrize("fmt", ["bibtex", "ris", "csl"])
 def test_single_citation(fmt):
     assert "10.1234/a_b&c" in export.single_citation(PAPER, fmt)

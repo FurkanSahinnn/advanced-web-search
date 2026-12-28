@@ -135,7 +135,17 @@ def _cite_key(src: dict, i: int) -> str:
     if not key:
         sid = _s(src.get("id"))
         key = f"aws{sid}" if sid else f"aws{i}"
-    # Disambiguate keys that would otherwise collide across the list.
+    return key
+
+
+def _unique_key(src: dict, i: int, used_keys: set[str]) -> str:
+    """``_cite_key``, told apart from the ones already used in the same list."""
+    key = base = _cite_key(src, i)
+    n = 1
+    while key in used_keys:
+        n += 1
+        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
+    used_keys.add(key)
     return key
 
 
@@ -177,13 +187,7 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
     is_art = _is_article(src)
     etype = "article" if is_art else "misc"
 
-    key = _cite_key(src, i)
-    base = key
-    n = 1
-    while key in used_keys:
-        n += 1
-        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
-    used_keys.add(key)
+    key = _unique_key(src, i, used_keys)
 
     fields: list[tuple[str, str]] = []
     title = _bib_escape(src.get("title")) or _bib_escape(src.get("canonical_id"))
@@ -274,10 +278,10 @@ def to_ris(sources: list[dict]) -> str:
 # CSL-JSON
 # --------------------------------------------------------------------------- #
 
-def _csl_item(src: dict, i: int) -> dict:
+def _csl_item(src: dict, i: int, used_keys: set[str]) -> dict:
     src = src or {}
     item: dict[str, Any] = {
-        "id": _cite_key(src, i),
+        "id": _unique_key(src, i, used_keys),
         "type": "article-journal" if _is_article(src) else "webpage",
     }
     title = _s(src.get("title")) or _s(src.get("canonical_id"))
@@ -324,7 +328,8 @@ def _csl_item(src: dict, i: int) -> dict:
 def to_csl_json(sources: list[dict]) -> str:
     """Render sources as a CSL-JSON array string."""
     sources = sources or []
-    items = [_csl_item(s, i + 1) for i, s in enumerate(sources)]
+    used: set[str] = set()
+    items = [_csl_item(s, i + 1, used) for i, s in enumerate(sources)]
     return json.dumps(items, ensure_ascii=False, indent=2)
 
 
