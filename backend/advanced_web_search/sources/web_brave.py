@@ -10,8 +10,7 @@ from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
-from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from .base import SourceCandidate, SourceProvider, iso_date, plain_text
 
 _SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 
@@ -58,12 +57,14 @@ class BraveProvider(SourceProvider):
                 url = r.get("url") or ""
                 if not url:
                     continue
+                snippets = [r.get("description"), *(r.get("extra_snippets") or [])]
                 cand = SourceCandidate(
-                    title=clean_text(r.get("title")) or url,
+                    title=plain_text(r.get("title")) or url,
                     url=url,
                     provider=self.name,
                     kind="web",
-                    abstract=clean_text(r.get("description")) or None,
+                    abstract="\n".join(t for t in map(plain_text, snippets) if t) or None,
+                    published_date=iso_date(r.get("page_age")),
                     raw=dict(r),
                 )
                 out.append(cand.normalize())

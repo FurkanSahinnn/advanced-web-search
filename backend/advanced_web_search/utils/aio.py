@@ -21,3 +21,21 @@ async def gather_or_cancel(*coros: Coroutine[Any, Any, Any]) -> list[Any]:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+
+async def gather_limited(
+    limit: int, *coros: Coroutine[Any, Any, Any], return_exceptions: bool = False,
+) -> list[Any]:
+    """``gather_or_cancel`` with at most ``limit`` coroutines running at a time."""
+    sem = asyncio.Semaphore(max(1, limit))
+
+    async def _run(coro: Coroutine[Any, Any, Any]) -> Any:
+        try:
+            async with sem:
+                return await coro
+        finally:
+            coro.close()  # no "never awaited" warning when cancelled while queued
+
+    if return_exceptions:
+        return await asyncio.gather(*(_run(c) for c in coros), return_exceptions=True)
+    return await gather_or_cancel(*(_run(c) for c in coros))

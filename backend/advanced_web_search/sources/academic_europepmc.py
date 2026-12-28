@@ -7,7 +7,7 @@ from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from .base import SourceCandidate, SourceProvider, iso_date, plain_text
 
 
 class EuropePmcProvider(SourceProvider):
@@ -62,7 +62,7 @@ class EuropePmcProvider(SourceProvider):
         ]
 
         pub_year = r.get("pubYear")
-        published_date = str(pub_year) if pub_year else None
+        published_date = iso_date(r.get("firstPublicationDate")) or iso_date(pub_year)
 
         venue = (
             ((r.get("journalInfo") or {}).get("journal") or {}).get("title")
@@ -74,22 +74,18 @@ class EuropePmcProvider(SourceProvider):
             if doc_style == "pdf" and ft.get("url"):
                 pdf_url = ft.get("url")
                 break
-        if pdf_url is None:
-            for ft in ((r.get("fullTextUrlList") or {}).get("fullTextUrl") or []):
-                if ft.get("url"):
-                    pdf_url = ft.get("url")
-                    break
 
         url = (
             (f"https://doi.org/{doi}" if doi else None)
-            or (pdf_url)
             or (
                 f"https://europepmc.org/abstract/{r.get('source')}/{r.get('id')}"
                 if r.get("source") and r.get("id")
-                else ""
+                else None
             )
+            or pdf_url
+            or ""
         )
-        title = clean_text(r.get("title")) or url
+        title = plain_text(r.get("title")) or url
         if not url:
             return None
 
@@ -101,7 +97,7 @@ class EuropePmcProvider(SourceProvider):
             authors=authors,
             venue=clean_text(venue) or None,
             published_date=published_date,
-            abstract=clean_text(r.get("abstractText")) or None,
+            abstract=plain_text(r.get("abstractText")),
             pdf_url=pdf_url,
             doi=doi,
             cited_by_count=r.get("citedByCount"),

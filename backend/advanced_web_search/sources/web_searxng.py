@@ -8,7 +8,7 @@ from typing import Optional
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from .base import SourceCandidate, SourceProvider, iso_date, plain_text
 
 
 class SearxngProvider(SourceProvider):
@@ -56,8 +56,8 @@ class SearxngProvider(SourceProvider):
                     url=url,
                     provider=self.name,
                     kind="web",
-                    abstract=clean_text(r.get("content")) or None,
-                    published_date=r.get("publishedDate") or None,
+                    abstract=plain_text(r.get("content")),
+                    published_date=iso_date(r.get("publishedDate")),
                     raw=dict(r),
                 )
                 out.append(cand.normalize())

@@ -29,7 +29,13 @@ import json
 import time
 from typing import Any, AsyncIterator, Optional
 
-from ..config import AGENT_ROLES, CLOUD_DEFAULTS, CLOUD_STRONG, get_settings
+from ..config import (
+    AGENT_ROLES,
+    CLOUD_DEFAULTS,
+    CLOUD_STRONG,
+    LOCAL_CONTEXT_TOKENS,
+    get_settings,
+)
 from ..models.schemas import LLMStatus, ModelMap
 from . import vault
 from .errors import LLMError, from_exception
@@ -476,6 +482,8 @@ def _request_params(
     kw: dict[str, Any] = {"temperature": temperature}
     if max_tokens:
         kw["max_tokens"] = _output_budget(model, max_tokens)
+    if _is_ollama(model):
+        kw["num_ctx"] = LOCAL_CONTEXT_TOKENS  # the default drops the start of long prompts
     if json_mode:
         kw["response_format"] = {"type": "json_object"}
     if stream:

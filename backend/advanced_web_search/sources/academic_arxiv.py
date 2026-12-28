@@ -7,7 +7,7 @@ from typing import Optional
 
 from ..utils.http import fetch_text
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider, extract_arxiv_id
+from .base import SourceCandidate, SourceProvider, bare_doi, extract_arxiv_id
 
 
 class ArxivProvider(SourceProvider):
@@ -91,6 +91,10 @@ class ArxivProvider(SourceProvider):
             kind="preprint",
             authors=authors,
             published_date=published_date,
+            # Set once the paper has appeared in a journal. The DOI is then also what
+            # other providers report, so the two records merge.
+            venue=clean_text(entry.get("arxiv_journal_ref")) or None,
+            doi=bare_doi(entry.get("arxiv_doi")),
             abstract=clean_text(entry.get("summary")) or None,
             pdf_url=pdf_url,
             arxiv_id=arxiv_id,

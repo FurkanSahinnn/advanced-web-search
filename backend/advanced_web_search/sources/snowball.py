@@ -21,8 +21,9 @@ import os
 from typing import Any, Optional
 
 from ..config import get_settings
+from ..utils.aio import gather_limited
 from ..utils.http import fetch_json
-from ..utils.text import clean_text
+from .academic_openalex import map_work
 from .base import SourceCandidate
 
 _OPENALEX_BASE = "https://api.openalex.org/works"
@@ -30,6 +31,7 @@ _OPENALEX_BASE = "https://api.openalex.org/works"
 # Hard safety caps so a pathological seed set can never blow up the run.
 _MAX_SEEDS = 25
 _MAX_REF_IDS_PER_SEED = 25
+_SEED_CONCURRENCY = 4
 _BATCH_SIZE = 25  # OpenAlex `openalex_id:a|b|c` filter batch size
 
 
@@ -61,51 +63,7 @@ def _short_id(openalex_id: Optional[str]) -> Optional[str]:
 def _map_work(r: dict) -> Optional[SourceCandidate]:
     """Map an OpenAlex work JSON object to a normalized SourceCandidate."""
     try:
-        title = clean_text(r.get("display_name"))
-
-        doi_raw = r.get("doi")
-        doi = None
-        if doi_raw:
-            doi = doi_raw.replace("https://doi.org/", "").replace("http://doi.org/", "")
-
-        authors = [
-            clean_text((a.get("author") or {}).get("display_name"))
-            for a in (r.get("authorships") or [])
-            if (a.get("author") or {}).get("display_name")
-        ]
-
-        primary = r.get("primary_location") or {}
-        venue = clean_text((primary.get("source") or {}).get("display_name")) or None
-        pdf_url = primary.get("pdf_url")
-
-        open_access = r.get("open_access") or {}
-        is_oa = bool(open_access.get("is_oa"))
-
-        url = (
-            r.get("id")
-            or (f"https://doi.org/{doi}" if doi else None)
-            or pdf_url
-            or ""
-        )
-        title = title or url
-        if not url:
-            return None
-
-        cand = SourceCandidate(
-            title=title,
-            url=url,
-            provider="openalex-snowball",
-            kind="academic",
-            authors=authors,
-            venue=venue,
-            published_date=r.get("publication_date") or None,
-            pdf_url=pdf_url,
-            doi=doi,
-            cited_by_count=r.get("cited_by_count"),
-            is_oa=is_oa,
-            raw=dict(r),
-        )
-        return cand.normalize()
+        return map_work(r, provider="openalex-snowball")
     except Exception:
         return None
 
@@ -222,38 +180,27 @@ async def expand_citations(
         if not seeds:
             return []
         seeds = list(seeds)[:_MAX_SEEDS]
-        collected: list[SourceCandidate] = []
 
-        for seed in seeds:
-            if len(collected) >= total_limit:
-                break
-            if not isinstance(seed, dict):
-                continue
-            try:
-                work = await _resolve_work(seed)
-            except Exception:
-                work = None
+        async def _expand(seed: Any) -> list[SourceCandidate]:
+            work = await _resolve_work(seed) if isinstance(seed, dict) else None
             if not isinstance(work, dict):
-                continue
-
-            oid = _short_id(work.get("id"))
-
+                return []
+            found: list[SourceCandidate] = []
             # backward: referenced works (capped per seed)
             ref_ids = work.get("referenced_works") or []
             if isinstance(ref_ids, list) and ref_ids:
-                remaining = total_limit - len(collected)
-                if remaining > 0:
-                    refs = await _fetch_referenced(
-                        ref_ids[:_MAX_REF_IDS_PER_SEED], remaining
-                    )
-                    collected.extend(refs)
-
+                found.extend(await _fetch_referenced(ref_ids[:_MAX_REF_IDS_PER_SEED], total_limit))
             # forward: citing works
-            if oid and len(collected) < total_limit:
-                remaining = total_limit - len(collected)
-                citing = await _fetch_citing(oid, per_seed, remaining)
-                collected.extend(citing)
+            oid = _short_id(work.get("id"))
+            if oid:
+                found.extend(await _fetch_citing(oid, per_seed, total_limit))
+            return found
 
+        per_seed_hits = await gather_limited(
+            _SEED_CONCURRENCY, *(_expand(s) for s in seeds), return_exceptions=True
+        )
+        # In seed order, so the strongest seed keeps its place under the total limit.
+        collected = [c for hits in per_seed_hits if isinstance(hits, list) for c in hits]
         return collected[:total_limit]
     except Exception:
         return []
