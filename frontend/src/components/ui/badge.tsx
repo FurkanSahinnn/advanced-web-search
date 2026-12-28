@@ -10,7 +10,7 @@ export const badgeVariants = cva(
         default:
           "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)]",
         accent:
-          "border-[color-mix(in_srgb,var(--color-accent)_45%,transparent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]",
+          "border-[color-mix(in_srgb,var(--color-accent)_45%,transparent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-text)]",
         good: "border-[color-mix(in_srgb,var(--color-good)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-good)_15%,transparent)] text-[var(--color-good)]",
         warn: "border-[color-mix(in_srgb,var(--color-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warn)_15%,transparent)] text-[var(--color-warn)]",
         danger:
