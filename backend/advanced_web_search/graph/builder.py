@@ -1,10 +1,10 @@
 """
 Graph assembly + compilation.
 
-Wires the eight research nodes into a StateGraph over ResearchState with a
+Wires the research nodes into a StateGraph over ResearchState with a
 single conditional edge: after verification, loop back to the synthesizer when
 a fatal (all-citations-dead) claim survives and we are under the iteration cap,
-otherwise finalize.
+otherwise finalize (after an optional second opinion).
 
 A single process-wide AsyncSqliteSaver (backed by one long-lived aiosqlite
 connection) provides checkpointing so runs are resumable across the HITL
@@ -29,6 +29,7 @@ from .nodes import (
     synthesizer,
     verifier,
 )
+from .nodes.second_opinion import second_opinion
 from .state import ResearchState
 
 _compiled = None
@@ -76,6 +77,8 @@ def _build_state_graph():
     g.add_node("gap_analyzer", gap_analyzer)
     g.add_node("synthesizer", synthesizer)
     g.add_node("verifier", verifier)
+    # Named differently because "second_opinion" is a key of the state.
+    g.add_node("reviewer", second_opinion)
     g.add_node("finalizer", finalizer)
 
     g.add_edge(START, "planner")
@@ -94,22 +97,22 @@ def _build_state_graph():
     g.add_conditional_edges(
         "verifier",
         route_after_verify,
-        {"synthesizer": "synthesizer", "researcher": "researcher", "finalizer": "finalizer"},
+        {"synthesizer": "synthesizer", "researcher": "researcher", "finalizer": "reviewer"},
     )
+    g.add_edge("reviewer", "finalizer")
     g.add_edge("finalizer", END)
     return g
 
 
 async def reset() -> None:
-    """Drop the cached compiled graph + checkpointer singleton.
+    """Close the checkpointer and drop the cached graph.
 
-    Test-support hook: the compiled graph, its AsyncSqliteSaver and the backing
-    aiosqlite connection are bound to the event loop they were created in. Tests
-    that run each case in a fresh loop (and/or a fresh temp DB) must drop these
-    so the next ``get_compiled_graph()`` rebuilds them in the current loop.
+    Called when the server stops. All of it is bound to the event loop it was
+    created in, so tests that use a fresh loop or database per case call it too.
     """
-    global _compiled, _conn, _saver
+    global _compiled, _conn, _saver, _lock
     conn = _conn
+    _lock = asyncio.Lock()
     _compiled = None
     _saver = None
     _conn = None
@@ -118,6 +121,18 @@ async def reset() -> None:
             await conn.close()
         except Exception:
             pass
+
+
+async def release_checkpointer() -> None:
+    """Roll back a checkpoint write that was cancelled before its commit.
+
+    Its transaction would stay open and lock everyone else out of the database.
+    No other write can be affected: the saver's lock is held from the first
+    statement to the commit.
+    """
+    if _saver is not None and _conn is not None:
+        async with _saver.lock:
+            await _conn.rollback()
 
 
 async def get_compiled_graph():

@@ -7,12 +7,12 @@ PDF url for a known DOI.
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..config import get_settings
 from ..utils.http import fetch_json
 from .base import SourceCandidate, SourceProvider
+from .scope import Scope
 
 
 class UnpaywallProvider(SourceProvider):
@@ -28,7 +28,7 @@ class UnpaywallProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         # Enricher only: not a discovery source.

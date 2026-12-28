@@ -1,14 +1,6 @@
-import {
-  BarChart3,
-  CheckCircle2,
-  FileText,
-  GitCompare,
-  type LucideIcon,
-  Search,
-  ListChecks,
-  Sparkles,
-} from "lucide-react";
+import { Check, Circle } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
+import { nodeLabel } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { cn } from "../lib/cn";
 import { Spinner } from "./ui/spinner";
@@ -22,16 +14,6 @@ const REPO_NODE_ORDER = [
   "comparator",
   "finalizer",
 ] as const;
-
-const NODE_ICON: Record<string, LucideIcon> = {
-  planner: ListChecks,
-  discovery: Search,
-  enrich: Sparkles,
-  ranker: BarChart3,
-  explainer: FileText,
-  comparator: GitCompare,
-  finalizer: CheckCircle2,
-};
 
 /** Map a frame with no explicit node to its owning repo node. */
 export function inferRepoNode(ev: ResearchEvent): string | null {
@@ -63,49 +45,45 @@ export function RepoTrace({
 }) {
   const { t } = useLang();
 
-  const started = new Set<string>();
   const finished = new Set<string>();
   for (const ev of events) {
     const node = ev.node ?? inferRepoNode(ev);
     if (!node) continue;
-    if (ev.type === "node_started") started.add(node);
     if (ev.type === "node_finished") finished.add(node);
-    // any domain frame implies the node started
-    started.add(node);
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <ol className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       {REPO_NODE_ORDER.map((node) => {
-        const Icon = NODE_ICON[node];
-        const isActive = activeNode === node;
-        const isDone = finished.has(node) && !isActive;
-        const isStarted = started.has(node);
+        const active = activeNode === node;
+        const done = finished.has(node) && !active;
         return (
-          <div
+          <li
             key={node}
+            aria-current={active ? "step" : undefined}
             className={cn(
-              "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
-              isActive
-                ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                : isDone
-                  ? "border-[color-mix(in_srgb,var(--color-good)_40%,transparent)] text-[var(--color-good)]"
-                  : isStarted
-                    ? "border-[var(--color-border-strong)] text-[var(--color-fg)]"
-                    : "border-[var(--color-border)] text-[var(--color-faint)]",
+              "flex items-center gap-1.5",
+              active
+                ? "font-semibold text-[var(--color-fg)]"
+                : "text-[var(--color-muted)]",
             )}
           >
-            {isActive ? (
+            {active ? (
               <Spinner size={13} />
-            ) : isDone ? (
-              <CheckCircle2 size={13} />
+            ) : done ? (
+              <Check
+                size={13}
+                className="text-[var(--color-good)]"
+                aria-hidden
+              />
             ) : (
-              <Icon size={13} />
+              <Circle size={7} className="mx-[3px]" aria-hidden />
             )}
-            {t(`node.${node}`)}
-          </div>
+            {nodeLabel(node, t)}
+            {done && <span className="sr-only">, {t("trace.state.done")}</span>}
+          </li>
         );
       })}
-    </div>
+    </ol>
   );
 }

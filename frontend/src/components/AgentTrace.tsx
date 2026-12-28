@@ -1,344 +1,300 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
-  Brain,
-  CheckCircle2,
-  CircleDollarSign,
-  CircleDot,
-  FileText,
-  Gavel,
-  ListChecks,
-  Search,
-  ShieldCheck,
-  SortDesc,
-  Sparkles,
   AlertTriangle,
+  Check,
+  Circle,
+  Download,
+  Gauge,
+  Hand,
+  RotateCcw,
+  Square,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
-import type { ResearchEvent } from "../lib/types";
-import { useLang } from "../lib/i18n";
+import type { RunCost } from "../lib/sse";
+import type { ResearchEvent, RunOut } from "../lib/types";
+import { formatElapsed, parseServerTime } from "../lib/format";
+import { nodeLabel } from "../lib/events";
+import { useLang, type T } from "../lib/i18n";
+import {
+  buildTrace,
+  type StepPass,
+  type StepState,
+  type TraceStep,
+} from "../lib/trace";
+import { usageText } from "../lib/usage";
+import { useNow } from "../lib/useNow";
 import { Spinner } from "./ui/spinner";
 import { cn } from "../lib/cn";
 
-const NODE_ORDER = [
-  "planner",
-  "moderator",
-  "approval",
-  "researcher",
-  "ranker",
-  "synthesizer",
-  "verifier",
-  "finalizer",
-] as const;
-
-const NODE_ICON: Record<string, LucideIcon> = {
-  planner: Brain,
-  moderator: Gavel,
-  approval: ListChecks,
-  researcher: Search,
-  ranker: SortDesc,
-  synthesizer: Sparkles,
-  verifier: ShieldCheck,
-  finalizer: FileText,
-};
-
-interface NodeGroup {
-  node: string;
-  events: ResearchEvent[];
-  started: boolean;
-  finished: boolean;
-  durationMs: number | null;
-}
-
-function buildGroups(events: ResearchEvent[]): NodeGroup[] {
-  const map = new Map<string, NodeGroup>();
-  const startSeq = new Map<string, number>();
-
-  const ensure = (node: string): NodeGroup => {
-    let g = map.get(node);
-    if (!g) {
-      g = { node, events: [], started: false, finished: false, durationMs: null };
-      map.set(node, g);
-    }
-    return g;
-  };
-
-  for (const ev of events) {
-    // run_cost is a run-level summary (it carries node=finalizer only as a
-    // convenience) — it's rendered as a standalone chip, not inside a node group.
-    if (ev.type === "run_cost") continue;
-    const node = ev.node ?? inferNode(ev);
-    if (!node) continue;
-    const g = ensure(node);
-    g.events.push(ev);
-    if (ev.type === "node_started") {
-      g.started = true;
-      startSeq.set(node, ev.seq);
-    }
-    if (ev.type === "node_finished") {
-      g.finished = true;
-      const s = startSeq.get(node);
-      if (s != null) g.durationMs = (ev.seq - s) * 1; // seq proxy, not wall time
-    }
-    if (ev.type === "awaiting_approval") g.started = true;
-  }
-
-  const known = NODE_ORDER.filter((n) => map.has(n)).map((n) => map.get(n)!);
-  const extra = [...map.values()].filter(
-    (g) => !NODE_ORDER.includes(g.node as (typeof NODE_ORDER)[number]),
-  );
-  return [...known, ...extra];
-}
-
-function inferNode(ev: ResearchEvent): string | null {
-  switch (ev.type) {
-    case "plan":
-    case "subtopic":
-      return "planner";
-    case "awaiting_approval":
-      return "approval";
-    case "source_found":
-    case "source_scored":
-      return ev.type === "source_scored" ? "ranker" : "researcher";
-    case "claim":
-    case "citation_verified":
-      return "verifier";
-    case "token":
-    case "report":
-      return "synthesizer";
-    default:
-      return null;
-  }
-}
-
+/** The steps of a run in the order they happen, with what each one achieved. */
 export function AgentTrace({
   events,
-  activeNode,
+  status,
+  run,
+  cost,
+  usesPlan = false,
   className,
 }: {
   events: ResearchEvent[];
-  activeNode: string | null;
+  status: string;
+  run: RunOut | null;
+  cost: RunCost | null;
+  /** The model calls count against a CLI plan instead of costing money. */
+  usesPlan?: boolean;
   className?: string;
 }) {
-  const { t } = useLang();
-  const groups = useMemo(() => buildGroups(events), [events]);
-
-  // Run-level error events carry no node, so they are not grouped above.
-  // Surface them explicitly with an error style so they never get swallowed.
-  const errorEvents = useMemo(
-    () =>
-      events.filter(
-        (e) =>
-          e.type === "error" &&
-          (typeof e.message === "string" ||
-            typeof e.data?.message === "string"),
-      ),
-    [events],
-  );
-
-  // Run-level LLM token/cost summary — rendered as a standalone chip outside the
-  // node list (the frame's node=finalizer is ignored; buildGroups skips it).
-  const runCost = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i].type === "run_cost") {
-        return events[i].data?.cost as
-          | { total_tokens?: number; cost_usd?: number; calls?: number }
-          | undefined;
-      }
-    }
-    return undefined;
-  }, [events]);
-
-  if (groups.length === 0 && errorEvents.length === 0) {
-    return (
-      <div
-        className={cn(
-          "flex h-full items-center justify-center px-4 text-center text-xs text-[var(--color-faint)]",
-          className,
-        )}
-      >
-        {t("trace.waiting")}
-      </div>
-    );
-  }
+  const { t, lang } = useLang();
+  const steps = useMemo(() => {
+    const all = buildTrace(events, status);
+    const live = ["running", "connecting", "queued", "awaiting_approval"];
+    // What a stopped run did not get to is not a step of it.
+    return live.includes(status)
+      ? all
+      : all.filter((s) => s.state !== "pending");
+  }, [events, status]);
+  const usage = cost ?? storedCost(run);
 
   return (
-    <ol className={cn("relative space-y-1 px-2 py-2", className)}>
-      {groups.map((g) => {
-        const Icon = NODE_ICON[g.node] ?? CircleDot;
-        const isActive = activeNode === g.node && !g.finished;
-        const errored = g.events.some((e) => e.type === "error");
-        return (
-          <li key={g.node} className="animate-in">
-            <div
-              className={cn(
-                "flex items-start gap-3 rounded-lg px-2 py-2",
-                isActive && "bg-[var(--color-surface-2)]",
-              )}
-            >
-              <div
-                className={cn(
-                  "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border",
-                  errored
-                    ? "border-[var(--color-danger)] text-[var(--color-danger)]"
-                    : g.finished
-                      ? "border-[color-mix(in_srgb,var(--color-accent)_50%,transparent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                      : isActive
-                        ? "border-[var(--color-accent)] text-[var(--color-accent)]"
-                        : "border-[var(--color-border-strong)] text-[var(--color-muted)]",
-                )}
-              >
-                {errored ? (
-                  <AlertTriangle size={14} />
-                ) : g.finished ? (
-                  <CheckCircle2 size={15} />
-                ) : isActive ? (
-                  <Spinner size={14} />
-                ) : (
-                  <Icon size={14} />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-[var(--color-fg)]">
-                    {t(`node.${g.node}`)}
-                  </span>
-                  {isActive && (
-                    <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">
-                      {t("trace.active")}
-                    </span>
-                  )}
-                </div>
-                <NodeDetail group={g} />
-              </div>
-            </div>
-          </li>
-        );
-      })}
-
-      {errorEvents.map((e, i) => {
-        const msg =
-          (e.data?.message as string) ?? e.message ?? t("run.error");
-        return (
-          <li key={`error-${e.seq ?? i}`} className="animate-in">
-            <div className="flex items-start gap-3 rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-2 py-2">
-              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--color-danger)] text-[var(--color-danger)]">
-                <AlertTriangle size={14} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <span className="text-sm font-medium text-[var(--color-danger)]">
-                  {t("run.error")}
-                </span>
-                <p
-                  className="mt-0.5 break-words text-[11px] text-[var(--color-danger)]"
-                  title={msg}
-                >
-                  {msg}
-                </p>
-              </div>
-            </div>
-          </li>
-        );
-      })}
-
-      {runCost && (runCost.total_tokens || runCost.calls) ? (
-        <li className="animate-in px-2 pt-1">
-          <div className="inline-flex items-center gap-1.5 rounded-md bg-[var(--color-surface-2)] px-2 py-1 text-[11px] text-[var(--color-muted)]">
-            <CircleDollarSign size={12} className="text-[var(--color-muted)]" />
-            <span className="font-medium text-[var(--color-fg)]">
-              {t("trace.cost.label")}
-            </span>
-            <span>
-              {(runCost.total_tokens ?? 0).toLocaleString()} {t("trace.chip.token")}
-              {runCost.cost_usd && runCost.cost_usd > 0
-                ? ` · $${runCost.cost_usd.toFixed(4)}`
-                : ""}
-              {runCost.calls ? ` · ${runCost.calls} ${t("trace.cost.calls")}` : ""}
-            </span>
+    <div className={cn("px-3 py-3", className)}>
+      {steps.length === 0 ? (
+        <p className="py-6 text-center text-xs text-[var(--color-muted)]">
+          {t("trace.empty")}
+        </p>
+      ) : (
+        <ol>
+          {steps.map((step, i) => (
+            <Step key={step.node} step={step} last={i === steps.length - 1} />
+          ))}
+        </ol>
+      )}
+      <dl className="mt-3 space-y-1.5 border-t border-[var(--color-border)] pt-3 text-xs text-[var(--color-muted)] empty:hidden">
+        <RunTime run={run} status={status} />
+        {usage && usage.calls > 0 && (
+          <div className="flex items-start gap-2">
+            <dt className="flex items-center gap-1.5">
+              <Gauge size={13} className="shrink-0" aria-hidden />
+              {t("trace.usage")}
+            </dt>
+            <dd className="ml-auto text-right text-[var(--color-fg)]">
+              {usageText(usage, usesPlan, lang, t)}
+            </dd>
           </div>
-        </li>
-      ) : null}
-    </ol>
+        )}
+      </dl>
+    </div>
   );
 }
 
-function NodeDetail({ group }: { group: NodeGroup }) {
+function storedCost(run: RunOut | null): RunCost | null {
+  if (!run?.llm_calls) return null;
+  return {
+    prompt_tokens: run.tokens_in,
+    completion_tokens: run.tokens_out,
+    total_tokens: run.tokens_in + run.tokens_out,
+    cost_usd: run.cost_usd,
+    calls: run.llm_calls,
+  };
+}
+
+/** How long the run has been going, or took. */
+function RunTime({ run, status }: { run: RunOut | null; status: string }) {
   const { t } = useLang();
-  const counts = useMemo(() => {
-    const c = {
-      subtopic: 0,
-      source_found: 0,
-      source_scored: 0,
-      kept: 0,
-      claim: 0,
-      verified: 0,
-      tokens: 0,
-    };
-    for (const e of group.events) {
-      if (e.type === "subtopic") c.subtopic++;
-      if (e.type === "source_found") c.source_found++;
-      if (e.type === "source_scored") {
-        c.source_scored++;
-        if (e.data?.kept) c.kept++;
-      }
-      if (e.type === "claim") c.claim++;
-      if (e.type === "citation_verified" && e.data?.verified) c.verified++;
-      if (e.type === "token") c.tokens++;
-    }
-    return c;
-  }, [group.events]);
-
-  const lastMsg = useMemo(() => {
-    for (let i = group.events.length - 1; i >= 0; i--) {
-      const m = group.events[i].message ?? (group.events[i].data?.message as string);
-      if (m) return m;
-    }
-    return null;
-  }, [group.events]);
-
-  // A ranker `log` frame carries data.degraded when the cross-encoder reranker
-  // fell back to identity mode and the relevance ranking collapsed to source
-  // order — surface it so the quality drop isn't silent.
-  const degraded = useMemo(
-    () =>
-      group.events.some(
-        (e) => e.type === "log" && Boolean((e.data as Record<string, unknown>)?.degraded),
-      ),
-    [group.events],
-  );
-
-  const chips: string[] = [];
-  if (counts.subtopic)
-    chips.push(`${counts.subtopic} ${t("trace.chip.subtopic")}`);
-  if (counts.source_found)
-    chips.push(`${counts.source_found} ${t("trace.chip.source")}`);
-  if (counts.source_scored)
-    chips.push(`${counts.kept}/${counts.source_scored} ${t("trace.chip.kept")}`);
-  if (counts.claim) chips.push(`${counts.claim} ${t("trace.chip.claim")}`);
-  if (counts.verified) chips.push(`${counts.verified} ${t("trace.chip.verified")}`);
-  if (counts.tokens) chips.push(`${counts.tokens} ${t("trace.chip.token")}`);
-
+  const now = useNow(1000);
+  if (!run?.started_at) return null;
+  const live = status === "running" || status === "connecting";
+  const end = live
+    ? now
+    : run.finished_at
+      ? parseServerTime(run.finished_at)
+      : NaN;
+  const ms = end - parseServerTime(run.started_at);
+  if (!(ms >= 0)) return null;
   return (
-    <div className="mt-0.5 space-y-1">
-      {(chips.length > 0 || degraded) && (
-        <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[var(--color-muted)]">
-          {chips.map((c, i) => (
-            <span key={i}>{c}</span>
-          ))}
-          {degraded && (
-            <span
-              className="inline-flex items-center gap-1 text-[var(--color-warn)]"
-              title={t("quality.degraded")}
-            >
-              <AlertTriangle size={11} /> {t("trace.chip.degraded")}
-            </span>
-          )}
-        </div>
-      )}
-      {lastMsg && (
-        <p className="truncate text-[11px] text-[var(--color-faint)]" title={lastMsg}>
-          {lastMsg}
-        </p>
-      )}
+    <div className="flex items-center gap-2">
+      <dt>{t(live ? "trace.running" : "trace.took")}</dt>
+      <dd className="ml-auto tabular-nums text-[var(--color-fg)]">
+        {formatElapsed(ms, t)}
+      </dd>
     </div>
   );
+}
+
+const MARK: Record<StepState, { icon: ReactNode; className: string }> = {
+  pending: {
+    icon: <Circle size={8} />,
+    className: "border-[var(--color-border)] text-[var(--color-faint)]",
+  },
+  active: {
+    icon: <Spinner size={13} />,
+    className: "border-[var(--color-accent-text)]",
+  },
+  waiting: {
+    icon: <Hand size={13} />,
+    className: "border-[var(--color-warn)] text-[var(--color-warn)]",
+  },
+  done: {
+    icon: <Check size={13} strokeWidth={2.5} />,
+    className:
+      "border-transparent bg-[color-mix(in_srgb,var(--color-good)_16%,transparent)] text-[var(--color-good)]",
+  },
+  again: {
+    icon: <RotateCcw size={12} />,
+    className: "border-[var(--color-border-strong)] text-[var(--color-muted)]",
+  },
+  stopped: {
+    icon: <Square size={10} fill="currentColor" />,
+    className: "border-[var(--color-border-strong)] text-[var(--color-muted)]",
+  },
+  failed: {
+    icon: <AlertTriangle size={13} />,
+    className: "border-[var(--color-danger)] text-[var(--color-danger)]",
+  },
+};
+
+function Step({ step, last }: { step: TraceStep; last: boolean }) {
+  const { t } = useLang();
+  const { node, state, passes } = step;
+  const active = state === "active" || state === "waiting";
+  const newest = passes[passes.length - 1];
+  const looped = passes.length > 1;
+  const detail =
+    state === "active" || state === "pending" || state === "done"
+      ? null
+      : t(`trace.state.${state}`);
+
+  return (
+    <li
+      aria-current={active ? "step" : undefined}
+      className="relative flex gap-2.5 pb-3.5 last:pb-0"
+    >
+      {!last && (
+        <span
+          aria-hidden
+          className="absolute bottom-0 left-[11px] top-6 w-px bg-[var(--color-border)]"
+        />
+      )}
+      <span
+        aria-hidden
+        className={cn(
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border",
+          MARK[state].className,
+        )}
+      >
+        {MARK[state].icon}
+      </span>
+      <div className="min-w-0 flex-1 pt-0.5">
+        <p
+          className={cn(
+            "flex items-baseline justify-between gap-2 text-[13px] leading-5",
+            state === "pending"
+              ? "text-[var(--color-muted)]"
+              : "text-[var(--color-fg)]",
+            active && "font-semibold",
+          )}
+        >
+          <span>
+            {nodeLabel(node, t)}
+            {state === "done" && (
+              <span className="sr-only">, {t("trace.state.done")}</span>
+            )}
+          </span>
+          {state === "done" && !looped && <Duration ms={newest.durationMs} />}
+        </p>
+        {detail && (
+          <p
+            className={cn(
+              "text-xs leading-relaxed",
+              state === "failed"
+                ? "text-[var(--color-danger)]"
+                : state === "waiting"
+                  ? "text-[var(--color-warn)]"
+                  : "text-[var(--color-muted)]",
+            )}
+          >
+            {detail}
+          </p>
+        )}
+        {looped ? (
+          <ul className="mt-0.5 space-y-0.5 text-xs text-[var(--color-muted)]">
+            {passes.map((p, i) => (
+              <li key={i} className="flex items-baseline gap-1.5">
+                <span className="shrink-0 font-medium text-[var(--color-fg)]">
+                  {t(passLabel(node), { n: i + 1 })}
+                </span>
+                <span className="min-w-0 flex-1">{passText(p, t)}</span>
+                <Duration ms={p.durationMs} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          newest && (
+            <p className="text-xs leading-relaxed text-[var(--color-muted)] empty:hidden">
+              {passText(newest, t)}
+            </p>
+          )
+        )}
+        {newest?.degraded && (
+          <p className="mt-0.5 flex items-start gap-1 text-xs text-[var(--color-warn)]">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden />
+            {t("trace.degraded")}
+          </p>
+        )}
+        {newest?.loading && state === "active" && (
+          <p className="mt-1 flex items-start gap-1.5 text-xs text-[var(--color-fg)]">
+            <Download size={12} className="mt-0.5 shrink-0" aria-hidden />
+            {t(
+              newest.loading.model === "rerank"
+                ? "trace.load.rerank"
+                : "trace.load.embed",
+            )}{" "}
+            {[
+              newest.loading.downloadedMb > 0 &&
+                `${Math.round(newest.loading.downloadedMb)} MB`,
+              newest.loading.elapsedS > 0 &&
+                formatElapsed(newest.loading.elapsedS * 1000, t),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function Duration({ ms }: { ms: number | null }) {
+  const { t } = useLang();
+  // Under a second it only adds noise.
+  if (ms === null || ms < 1000) return null;
+  return (
+    <span className="shrink-0 text-[11px] font-normal tabular-nums text-[var(--color-muted)]">
+      {formatElapsed(ms, t)}
+    </span>
+  );
+}
+
+function passLabel(node: TraceStep["node"]): string {
+  if (node === "synthesizer") return "trace.pass.draft";
+  if (node === "verifier") return "trace.pass.check";
+  return "trace.pass.round";
+}
+
+/** What one pass achieved: "3 searches · 41 sources". */
+function passText(p: StepPass, t: T): string {
+  const parts: string[] = [];
+  const add = (key: string, n: number, total = n) => {
+    if (total > 0)
+      parts.push(
+        t(total === 1 ? `trace.count.${key}.one` : `trace.count.${key}`, {
+          n,
+          total,
+        }),
+      );
+  };
+  add("questions", p.subtopics);
+  add("searches", p.queries);
+  add("sources", p.found);
+  add("kept", p.kept, p.scored);
+  add("reports", p.reports > 1 ? p.reports : 0);
+  add("supported", p.supported, p.checked);
+  return parts.join(" · ");
 }

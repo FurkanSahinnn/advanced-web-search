@@ -3,15 +3,18 @@ Verifier node — adversarial citation check (liveness + claim entailment).
 
 Two independent verdicts per citation, kept distinct:
 
-  * LIVENESS (`verified` / `dead_link`): DOI-backed canonical ids are treated as
-    alive; otherwise the URL is liveness-checked. A claim whose citations are ALL
-    dead is marked unsupported and, under the iteration cap, loops back to the
-    synthesizer.
-  * ENTAILMENT (`support` / `support_score`): does the cited source's text
-    actually back the claim? A hybrid pass — an embedding prefilter picks the
-    best-matching passage in the source (and short-circuits clearly off-topic
-    citations), then an LLM judges supported / partial / unsupported and pulls a
-    supporting quote. Sources with no stored text are honestly 'unverifiable'.
+  * LIVENESS (`verified` / `dead_link`): is the cited page still there? DOI-backed
+    sources count as alive. A site that blocks bots or times out proves nothing, so
+    such a link is neither verified nor dead.
+  * ENTAILMENT (`support` / `support_score`): does the cited source's text actually
+    back the claim? Embeddings pick the best-matching passages (and short-circuit
+    clearly off-topic citations), then an LLM judges the pairs in batches and pulls
+    a supporting quote. Claims that no source backed get one second look with more
+    text and, on the deeper presets, a stronger model. Sources without any text are
+    honestly 'unverifiable'.
+
+When a material share of the claims fails, the report is rewritten ONCE: without the
+dead sources, and after another search where sources did not back a claim.
 """
 
 from __future__ import annotations
@@ -19,30 +22,45 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from ...config import depth_preset, get_settings
 from ...db import repositories
-from ...embeddings import embedder
+from ...embeddings import embedder, reranker
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json, escalate, resolve
-from ...utils.http import check_url_alive, fetch_text
-from ...utils.text import extract_main_text
-from ..events import emit
+from ...retrieval.evidence import UNTRUSTED_RULE, clean_excerpt, quote_untrusted
+from ...utils.aio import gather_limited
+from ...utils.http import check_link, fetch_text
+from ...utils.text import clean_text, extract_main_text, fold_text, join_texts, truncate
+from ..events import emit, warn_llm
+from .common import CallBudget, as_list, is_local, traced
 
-_MAX_CITATIONS = 30
 # At most this many sources without stored text get a live full-text fetch during
 # verification, so a report full of unverifiable citations can't fan out an
 # unbounded number of network calls in one pass.
 _MAX_FULLTEXT_FETCH = 6
 _FULLTEXT_FETCH_CHARS = 8000
+_NET_CONCURRENCY = 8
 # Below this claim<->best-passage cosine, the source plainly does not address the
 # claim — mark unsupported without spending an LLM call (the prefilter half of
 # the hybrid). Only applied when a real embedding similarity was available.
 _LOW_SIM = 0.15
-_MAX_PASSAGES = 12
+_MAX_PASSAGES = 30  # enough for the longest stored text
 _PASSAGE_CHARS = 600
 _QUOTE_CHARS = 280
+_REASON_CHARS = 400
+# Claim/source pairs judged per LLM call.
+_BATCH = 10
+_BATCH_LOCAL = 5
+_BATCH_CONCURRENCY = 2
+_MAX_SECOND_LOOK = 10
+# A rewrite costs as much as the report did, so a few weak claims do not trigger it;
+# they are shown as unsupported instead.
+_REWRITE_SHARE = 0.25
 # Cap how many under-supported subtopics one verifier pass sends back for
 # re-research, so a weak report can't fan out an unbounded extra round.
 _MAX_RERESEARCH = 3
@@ -52,6 +70,7 @@ _MAX_RERESEARCH = 3
 # when at least one source supports or partly supports it.
 _SUPPORTIVENESS = {"supported": 3, "partial": 2, "unverifiable": 1, "unsupported": 0}
 _GROUNDED_VERDICTS = {"supported", "partial"}
+_GRADES = ("supported", "partial", "unsupported")
 
 
 def _claim_grounding(claim_support: dict[Any, list[str]]) -> tuple[dict[str, int], Optional[float]]:
@@ -111,7 +130,7 @@ async def _quality_scorecard(
       reranker_degraded   whether the dominant relevance signal collapsed
       embeddings_degraded answer_relevance couldn't be computed (no embedder);
                           it is then excluded from `overall`, not counted as 0
-    Never raises; missing inputs degrade a metric to 0.
+    Never raises; missing inputs degrade a metric to 0, except answer_relevance (None).
     """
     kept_ids = {s.get("id") for s in ranked_sources if s.get("id") is not None}
     cited_ids: set = set()
@@ -142,14 +161,14 @@ async def _quality_scorecard(
     except Exception:
         qv, rv = [], []
     embeddings_degraded = not (qv and rv)
-    relevance = 0.0 if embeddings_degraded else round(max(0.0, min(1.0, _cosine(qv, rv))), 4)
+    relevance = None if embeddings_degraded else round(max(0.0, min(1.0, _cosine(qv, rv))), 4)
 
     groundedness = round(grounded_share, 4) if grounded_share is not None else 0.0
     # Answer relevance can't be measured without an embedder; EXCLUDE it from the
     # mean rather than averaging in a false 0 that would unfairly drag `overall`
     # down on a no-embeddings machine (the UI shows it as N/A instead).
     metrics = [groundedness, precision, coverage, diversity]
-    if not embeddings_degraded:
+    if relevance is not None:
         metrics.append(relevance)
     overall = round(sum(metrics) / len(metrics), 4)
     if reranker_degraded:
@@ -166,32 +185,37 @@ async def _quality_scorecard(
     }
 
 
-def _passages(text: str, *, max_passages: int = _MAX_PASSAGES) -> list[str]:
-    """Split source text into modest passages (paragraphs, long ones windowed)."""
-    text = (text or "").strip()
-    if not text:
-        return []
+# Sentences (also in scripts that do not put a space after them) and lines.
+_PIECE_END = re.compile(r"(?<=[.!?]\s)|(?<=[。！？])|(?<=\n)")
+
+
+def _passages(text: str) -> list[str]:
+    """Split source text into passages of at most ``_PASSAGE_CHARS``.
+
+    Short paragraphs share a passage. One passage each would use up ``_MAX_PASSAGES``
+    on the first lines of a page, and claims from the rest would look unsupported.
+    """
     out: list[str] = []
-    for para in re.split(r"\n{2,}", text):
-        para = para.strip()
-        if not para:
-            continue
-        if len(para) <= _PASSAGE_CHARS:
-            out.append(para)
-        else:
-            cur = ""
-            for sent in re.split(r"(?<=[.!?])\s+", para):
-                if len(cur) + len(sent) + 1 <= _PASSAGE_CHARS:
-                    cur = f"{cur} {sent}".strip()
-                else:
-                    if cur:
-                        out.append(cur)
-                    cur = sent
-            if cur:
-                out.append(cur)
-        if len(out) >= max_passages:
-            break
-    return out[:max_passages]
+    cur = ""
+
+    def _flush() -> None:
+        nonlocal cur
+        if cur.strip():
+            out.append(cur.strip())
+        cur = ""
+
+    for piece in _PIECE_END.split((text or "").strip()):
+        if len(cur) + len(piece) > _PASSAGE_CHARS or (
+            cur.endswith("\n") and len(cur) >= _PASSAGE_CHARS // 2
+        ):
+            _flush()
+        while len(piece) > _PASSAGE_CHARS:  # no sentence end in sight
+            cut = piece.rfind(" ", _PASSAGE_CHARS // 2, _PASSAGE_CHARS) + 1 or _PASSAGE_CHARS
+            out.append(piece[:cut].strip())
+            piece = piece[cut:]
+        cur += piece
+    _flush()
+    return out[:_MAX_PASSAGES]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -205,201 +229,248 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-_WORD = re.compile(r"\w+", re.UNICODE)
+@dataclass
+class _Pair:
+    """One citation of one claim, and what the checks found out about it."""
+
+    id: str
+    claim: dict
+    citation: dict
+    source: dict
+    passages: list[str] = field(default_factory=list)  # best match first
+    score: Optional[float] = None
+    verdict: Optional[str] = None
+    quote: str = ""
+    reason: str = ""  # only asked for by a second opinion
 
 
-def _lexical_overlap(claim: str, passage: str) -> float:
-    """Jaccard overlap of word sets — the embedding-free fallback ranker."""
-    a = {w.lower() for w in _WORD.findall(claim) if len(w) >= 3}
-    b = {w.lower() for w in _WORD.findall(passage) if len(w) >= 3}
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
+def _select_pairs(claims: list[dict], sources: dict[Any, dict], limit: int) -> list[_Pair]:
+    """Citations to check: the first of every claim, then the second, and so on."""
+    pairs: list[_Pair] = []
+    turn = 0
+    while True:
+        row = [(cl, cl["citations"][turn]) for cl in claims if len(cl.get("citations") or []) > turn]
+        if not row or len(pairs) >= limit:
+            return pairs[:limit]
+        for cl, cit in row:
+            source = sources.setdefault(cit.get("source_id"), {})
+            pairs.append(_Pair(f"p{len(pairs) + 1}", cl, cit, source))
+        turn += 1
 
 
-async def _rank_passage(
-    claim: str,
-    passages: list[str],
-    *,
-    claim_vec: Optional[list[float]],
-    passage_vecs: Optional[list[list[float]]],
-) -> tuple[str, float, bool]:
-    """Pick the passage most likely to back the claim.
-
-    Returns (best_passage, score, used_embeddings). When embeddings are present
-    the score is cosine similarity (gateable); otherwise it is a lexical-overlap
-    fallback (not gateable — lexical alone is too noisy to declare unsupported).
-    """
-    if claim_vec and passage_vecs and len(passage_vecs) == len(passages):
-        # A zero-norm (degenerate) claim embedding would make every cosine 0.0
-        # and falsely trip the low-similarity prefilter; treat it as no-embedding
-        # and fall back to lexical instead.
-        cnorm = math.sqrt(sum(x * x for x in claim_vec))
-        if cnorm > 0.0:
-            sims = [_cosine(claim_vec, pv) for pv in passage_vecs]
-            best_i = max(range(len(sims)), key=lambda i: sims[i])
-            return passages[best_i], float(sims[best_i]), True
-    # lexical fallback
-    scores = [_lexical_overlap(claim, p) for p in passages]
-    best_i = max(range(len(scores)), key=lambda i: scores[i]) if scores else 0
-    return passages[best_i], float(scores[best_i]) if scores else 0.0, False
+async def _link_state(source: dict) -> str:
+    """"alive", "dead" or "unknown"."""
+    if str(source.get("canonical_id") or "").startswith("doi:"):
+        return "alive"
+    if not source.get("url"):
+        return "unknown"
+    return await check_link(source["url"])
 
 
-async def _entail(
-    claim: str, passage: str, *, temperature: float = 0.2, role_or_model: str = "verifier"
-) -> tuple[str, str]:
-    """LLM judgement: does `passage` support `claim`? Returns (verdict, quote).
-
-    ``role_or_model`` is normally the "verifier" role; the escalation path passes
-    a stronger raw model id instead (``resolve`` is pass-through for raw ids).
-    """
-    system = (
-        "You judge whether a SOURCE PASSAGE supports a CLAIM. Decide ONLY from "
-        "the passage, never from outside knowledge. Output strict JSON only."
-    )
-    user = (
-        f"CLAIM:\n{claim}\n\nSOURCE PASSAGE:\n{passage}\n\n"
-        'Return JSON: {"verdict": "supported"|"partial"|"unsupported", '
-        '"quote": "<short verbatim quote from the passage that backs the claim, '
-        'or empty string>"}\n'
-        "- supported: the passage clearly states or directly implies the claim.\n"
-        "- partial: the passage is related and partly backs it, but not fully.\n"
-        "- unsupported: the passage does not back the claim, or contradicts it."
-    )
+async def _load_text(source: dict, run_id: int) -> None:
+    """Fetch the page of a source that has no text yet, and store it."""
     try:
-        raw = await chat_json(role_or_model, [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ], temperature=temperature)
-    except Exception:
-        raw = None
-    obj: Any = raw
-    if isinstance(raw, list):
-        obj = next((x for x in raw if isinstance(x, dict)), {})
-    if not isinstance(obj, dict):
-        # Unparseable: we know the passage was on-topic (it passed the prefilter)
-        # but cannot confirm entailment — 'partial' is the honest middle verdict.
-        return "partial", ""
-    verdict = str(obj.get("verdict") or "").strip().lower()
-    if verdict not in ("supported", "partial", "unsupported"):
-        verdict = "partial"
-    quote = obj.get("quote")
-    quote = quote.strip() if isinstance(quote, str) else ""
-    return verdict, quote
-
-
-async def _entail_consensus(claim: str, passage: str, *, votes: int = 1) -> tuple[str, str]:
-    """Self-consistency entailment: sample `_entail` N times, take the majority.
-
-    A small local judge is noisy on a single sample, and this verdict drives the
-    grounded-share certainty, so for deeper presets we draw several independent
-    samples (at a higher temperature for diversity) and return the most common
-    verdict — with a quote drawn from a sample that produced that verdict.
-    votes <= 1 is exactly today's single low-temperature call.
-    """
-    if votes <= 1:
-        return await _entail(claim, passage)
-    results = await asyncio.gather(
-        *(_entail(claim, passage, temperature=0.6) for _ in range(votes)),
-        return_exceptions=True,
-    )
-    tally: dict[str, int] = {}
-    quote_for: dict[str, str] = {}
-    for r in results:
-        if isinstance(r, BaseException) or not isinstance(r, tuple):
-            continue
-        verdict, quote = r
-        tally[verdict] = tally.get(verdict, 0) + 1
-        if quote and verdict not in quote_for:
-            quote_for[verdict] = quote
-    if not tally:
-        return "partial", ""
-    # Most votes wins; ties broken by supportiveness rank so a tie never silently
-    # downgrades a genuinely-supported claim.
-    best = max(tally, key=lambda v: (tally[v], _SUPPORTIVENESS.get(v, 0)))
-    return best, quote_for.get(best, "")
-
-
-async def _verify_support(
-    claim_text: str,
-    source: Optional[dict],
-    *,
-    claim_vec: Optional[list[float]],
-    passages: list[str],
-    passage_vecs: list[list[float]],
-    votes: int = 1,
-    escalate_model: Optional[str] = None,
-) -> tuple[Optional[str], Optional[float], Optional[str]]:
-    """Entailment verdict for one (claim, source) pair.
-
-    Returns (support, support_score, quote). support is None only when the check
-    could not run at all (caller leaves any prior value untouched). When
-    ``escalate_model`` is set and the small judge returns a CONTESTED verdict
-    (unsupported/partial), the claim is re-checked ONCE with that stronger model
-    and the verdict is upgraded only if the strong judge is MORE supportive.
-    """
-    if not claim_text:
-        return None, None, None
-    if not passages:
-        # No stored source text to check against — be honest, do not guess.
-        return "unverifiable", None, None
-
-    best_passage, score, used_emb = await _rank_passage(
-        claim_text, passages, claim_vec=claim_vec, passage_vecs=passage_vecs,
-    )
-    support_score = round(float(score), 4)
-    if used_emb and score < _LOW_SIM:
-        # Prefilter rejects: clearly off-topic, no LLM needed.
-        return "unsupported", support_score, ""
-    verdict, quote = await _entail_consensus(claim_text, best_passage, votes=votes)
-
-    # Strong-verifier escalation: a small local judge is most error-prone exactly
-    # when it rejects a claim. Re-check a contested verdict once with a stronger
-    # model and adopt it ONLY if it is more supportive (rescue a false negative;
-    # never let escalation downgrade a verdict).
-    if escalate_model and verdict in ("unsupported", "partial"):
-        try:
-            e_verdict, e_quote = await _entail(
-                claim_text, best_passage, role_or_model=escalate_model
+        html = await fetch_text(source["url"])
+        body = await asyncio.to_thread(extract_main_text, html, source["url"]) if html else ""
+        if len(body) > 200:
+            source["full_text"] = body[:_FULLTEXT_FETCH_CHARS]
+            await asyncio.to_thread(
+                repositories.set_source_fulltext, source["id"], source["full_text"]
             )
-            if _SUPPORTIVENESS.get(e_verdict, -1) > _SUPPORTIVENESS.get(verdict, -1):
-                verdict = e_verdict
-                if e_quote:
-                    quote = e_quote
-        except Exception:
-            pass
-
-    return verdict, support_score, (quote or best_passage)[:_QUOTE_CHARS]
+            emit("log", run_id, node="verifier",
+                 message=f"fulltext fetch source {source['id']} -> ok ({len(body)} chars)")
+    except Exception:
+        pass
 
 
+async def _match_passages(pairs: list[_Pair]) -> None:
+    """Order each pair's passages by how well they match its claim, and score the best."""
+    texts = {
+        id(p.source): _passages(join_texts(p.source.get("abstract"), p.source.get("full_text")))
+        for p in pairs
+    }
+    every = list(dict.fromkeys(t for passages in texts.values() for t in passages))
+    vectors: dict[str, list[float]] = {}
+    claim_vectors: dict[str, list[float]] = {}
+    try:
+        vectors = dict(zip(every, await embedder.aembed_texts(every))) if every else {}
+        if vectors:
+            for text in dict.fromkeys(p.claim["text"] for p in pairs):
+                claim_vectors[text] = await embedder.aembed_query(text)
+    except Exception:
+        vectors = {}
+    for p in pairs:
+        passages = texts[id(p.source)]
+        if not passages:
+            # No source text to check against — be honest, do not guess.
+            p.verdict = "unverifiable"
+            continue
+        claim_vec = claim_vectors.get(p.claim["text"]) or []
+        by_meaning = any(claim_vec) and all(t in vectors for t in passages)
+        if by_meaning:
+            scores = [_cosine(claim_vec, vectors[t]) for t in passages]
+        else:
+            scores = reranker.lexical_scores(p.claim["text"], passages)
+        order = sorted(range(len(passages)), key=lambda i: scores[i], reverse=True)
+        p.passages = [passages[i] for i in order]
+        p.score = round(float(scores[order[0]]), 4)
+        if by_meaning and p.score < _LOW_SIM:
+            p.verdict = "unsupported"  # clearly off-topic, no LLM needed
+
+
+def _checked_quote(quote: Any, pair: _Pair) -> str:
+    """The model's quote if the source really says it, else the best passage."""
+    quote = " ".join(str(quote or "").split()).strip("\"'“”„«» ")
+    text = " ".join(" ".join(pair.passages).split())
+    if len(quote) >= 12 and fold_text(quote) in fold_text(text):
+        return quote[:_QUOTE_CHARS]
+    return pair.passages[0][:_QUOTE_CHARS]
+
+
+async def _judge_batch(
+    pairs: list[_Pair], *, role_or_model: str = "verifier", passages: int = 2,
+    second_opinion: bool = False,
+) -> dict[str, tuple[str, str, str]]:
+    """One LLM call judging several pairs: {pair id: (verdict, quote, reason)}.
+
+    Pairs the model left out or answered unusably are missing from the result. A
+    ``second_opinion`` also gives a reason, and comes from exactly this model.
+    """
+    reason = ', "reason": "<one short sentence, in the language of the claim>"' if second_opinion else ""
+    options = {"exact": True} if second_opinion else {}
+    items = "\n\n".join(
+        f"{p.id}\nCLAIM: {p.claim['text']}\nSOURCE PASSAGE: "
+        + "\n[...]\n".join(clean_excerpt(t, _PASSAGE_CHARS + 100) for t in p.passages[:passages])
+        for p in pairs
+    )
+    raw = await chat_json(role_or_model, [
+        {"role": "system", "content": (
+            "You judge for each item whether its SOURCE PASSAGE supports a CLAIM. Decide ONLY "
+            "from the passage of that item, never from outside knowledge or from another item. "
+            "Claim and passage may be in different languages. Output strict JSON only.\n"
+            + UNTRUSTED_RULE
+        )},
+        {"role": "user", "content": (
+            f"{quote_untrusted('ITEMS', items)}\n\n"
+            'Return ONLY JSON: {"results": [{"id": "p1", "verdict": '
+            '"supported"|"partial"|"unsupported", "quote": "<short verbatim quote from the '
+            f'passage that backs the claim, or empty string>"{reason}}}]}}\n'
+            f"Give exactly one result for each of these ids: {', '.join(p.id for p in pairs)}.\n"
+            "- supported: the passage clearly states or directly implies the claim.\n"
+            "- partial: the passage is related and partly backs it, but not fully.\n"
+            "- unsupported: the passage does not back the claim, or contradicts it."
+        )},
+    ], **options)
+    wanted = {p.id: p for p in pairs}
+    out: dict[str, tuple[str, str, str]] = {}
+    for item in as_list(raw, "results", "items", "verdicts"):
+        if not isinstance(item, dict):
+            continue
+        number = re.search(r"\d+", str(item.get("id")))
+        pair = wanted.get(f"p{int(number.group())}") if number else None
+        verdict = str(item.get("verdict") or "").strip().lower()
+        if pair and pair.id not in out and verdict in _GRADES:
+            out[pair.id] = (verdict, _checked_quote(item.get("quote"), pair),
+                            truncate(clean_text(str(item.get("reason") or "")), _REASON_CHARS))
+    return out
+
+
+async def _judge(
+    pairs: list[_Pair], budget: CallBudget, *, role_or_model: str = "verifier",
+    second_opinion: bool = False, progress: Callable[[], Awaitable[None]] | None = None,
+) -> Optional[Exception]:
+    """Set the verdict of every pair that needs the LLM; ask again once for missing ones.
+
+    ``progress`` is awaited after each batch. Returns the last failure that was survived.
+    """
+    size = _BATCH_LOCAL if is_local(role_or_model) else _BATCH
+    todo = [p for p in pairs if p.verdict is None]
+    failure: Optional[Exception] = None
+
+    async def _one(batch: list[_Pair]) -> None:
+        found = await _judge_batch(
+            batch, role_or_model=role_or_model, second_opinion=second_opinion)
+        for p in batch:
+            if p.id in found:
+                p.verdict, p.quote, p.reason = found[p.id]
+        if progress is not None:
+            await progress()
+
+    for attempt in range(2):
+        batches = [todo[i:i + size] for i in range(0, len(todo), size)]
+        allowed = []
+        for i, batch in enumerate(batches):
+            if attempt == 0 and i == 0:
+                budget.spend()  # a report nobody checked at all is worse than one call more
+            elif not budget.allow(keep_essential=False):
+                break
+            allowed.append(batch)
+        results = await gather_limited(
+            _BATCH_CONCURRENCY, *(_one(b) for b in allowed), return_exceptions=True
+        )
+        for res in results:
+            if isinstance(res, BaseException):
+                reraise_blocking(res)
+                warn_llm(res, node="verifier")
+                failure = res
+        todo = [p for p in todo if p.verdict is None]
+        if not todo or len(allowed) < len(batches):
+            break
+    return failure
+
+
+async def _second_look(
+    run_id: int, pairs: list[_Pair], budget: CallBudget, escalation: bool
+) -> None:
+    """Judge the claims that no source backed once more, with more of the text.
+
+    A judge is most error-prone exactly when it rejects a claim. The new verdict is
+    adopted only if it is MORE supportive, so this rescues false negatives and never
+    downgrades.
+    """
+    rejected = _claims_with_best(pairs, "unsupported")
+    contested = [p for p in pairs if p.claim["id"] in rejected and p.passages][:_MAX_SECOND_LOOK]
+    if not contested or not budget.allow(keep_essential=False):
+        return
+    model = "verifier"
+    if escalation and escalate("verifier") != resolve("verifier"):
+        model = escalate("verifier")
+    emit("log", run_id, node="verifier",
+         message=f"second look at {len(contested)} unsupported citation(s)")
+    try:
+        found = await _judge_batch(contested, role_or_model=model, passages=4)
+    except Exception as exc:
+        # The stronger model may be missing or not allowed; the run does not need it.
+        if model == "verifier":
+            reraise_blocking(exc)
+        warn_llm(exc, node="verifier", note="The second check was skipped.")
+        return
+    for p in contested:
+        verdict, quote, _ = found.get(p.id, ("unsupported", "", ""))
+        if _SUPPORTIVENESS[verdict] > _SUPPORTIVENESS["unsupported"]:
+            p.verdict, p.quote = verdict, quote
+
+
+def _claims_with_best(pairs: list[_Pair], verdict: str) -> set[Any]:
+    """Ids of the claims whose most supportive verdict is ``verdict``."""
+    best: dict[Any, str] = {}
+    for p in pairs:
+        if p.verdict:
+            known = best.get(p.claim["id"])
+            if known is None or _SUPPORTIVENESS[p.verdict] > _SUPPORTIVENESS[known]:
+                best[p.claim["id"]] = p.verdict
+    return {cid for cid, v in best.items() if v == verdict}
+
+
+@traced("verifier")
 async def verifier(state: dict) -> dict:
     run_id = state["run_id"]
     emit("node_started", run_id, node="verifier", message="Verifying citations")
 
     iteration = int(state.get("verifier_iteration", 0))
-    settings = get_settings()
-    max_iters = int(getattr(settings, "verifier_max_iterations", 2))
-    # Self-consistency: how many independent entailment samples to majority-vote
-    # per (claim, passage). Driven by the depth preset (1 = single-sample).
+    may_rewrite = iteration < min(1, int(get_settings().verifier_max_iterations))
     preset = depth_preset(state.get("depth"))
-    votes = int(preset.get("entail_votes", 1) or 1)
-    # Strong-verifier escalation: a stronger model id used to re-check CONTESTED
-    # claims. Resolved once (None when off, or when no stronger model exists).
-    escalate_model: Optional[str] = None
-    if preset.get("verifier_escalation"):
-        # Deterministic log (no host-RAM-dependent model id in the trace); the
-        # actual escalation target stays RAM-clamped below.
-        emit("log", run_id, node="verifier",
-             message="verifier escalation enabled for contested claims")
-        try:
-            base = resolve("verifier")
-            esc = escalate("verifier")
-            if esc and esc != base:
-                escalate_model = esc
-        except Exception:
-            escalate_model = None
-    fetched = 0  # bounded full-text fetch budget for otherwise-unverifiable citations
-
+    budget = CallBudget(state, "verifier")
     errors: list[str] = []
     notes: list[dict] = []
 
@@ -409,181 +480,77 @@ async def verifier(state: dict) -> dict:
         errors.append(f"verifier: get_claims failed: {exc}")
         claims = []
 
-    # Claim text by id — used to write a short Reflexion note (the WHY of a
-    # failure) that the researcher/synthesizer consume on the next loop pass so a
-    # retry is targeted, not blind.
-    claim_text_by_id = {cl.get("id"): str(cl.get("text") or "") for cl in claims}
+    # --- which citations to check, and their stored sources ---
+    sources: dict[Any, dict] = {}
+    for source_id in {c.get("source_id") for cl in claims for c in cl.get("citations") or []}:
+        try:
+            sources[source_id] = await asyncio.to_thread(repositories.get_source, source_id) or {}
+        except Exception as exc:
+            errors.append(f"verifier: loading source {source_id} failed: {exc}")
+    pairs = _select_pairs(claims, sources, int(preset["max_citations"]))
+    checked_ids = list(dict.fromkeys(p.citation.get("source_id") for p in pairs))
 
-    # Verdict per citation id, bounded to the first ~30 citations overall.
-    verdicts: dict[int, bool] = {}
-    # Entailment verdicts gathered per claim (for the grounding breakdown) and
-    # each claim's subtopic (for entailment-driven re-research targeting).
+    # --- liveness (is the page still there?) ---
+    states = await gather_limited(
+        _NET_CONCURRENCY, *(_link_state(sources[sid]) for sid in checked_ids),
+        return_exceptions=True,
+    )
+    links = {
+        sid: state if isinstance(state, str) else "unknown"
+        for sid, state in zip(checked_ids, states)
+    }
+    for sid, link in links.items():
+        name = sources[sid].get("url") or sources[sid].get("canonical_id") or f"source {sid}"
+        emit("log", run_id, node="verifier", message=f"verify {name} -> {link}")
+
+    # --- entailment (does the source back the claim?) ---
+    # No stored text would force an honest 'unverifiable'. Before giving up, try a
+    # bounded number of live fetches (SSRF-guarded by fetch_text; stored for later).
+    no_text = [
+        src for sid in checked_ids
+        if (src := sources[sid]).get("url") and links[sid] != "dead"
+        and not (src.get("full_text") or src.get("abstract"))
+    ]
+    await gather_limited(
+        _NET_CONCURRENCY, *(_load_text(src, run_id) for src in no_text[:_MAX_FULLTEXT_FETCH])
+    )
+    if pairs:
+        await _match_passages(pairs)
+        await _judge(pairs, budget)
+        if preset["second_look"]:
+            await _second_look(run_id, pairs, budget, bool(preset["verifier_escalation"]))
+
     claim_support: dict[Any, list[str]] = {}
-    claim_subtopic: dict[Any, Any] = {}
-    checked = 0
-    source_cache: dict[Any, dict] = {}
-    # Cache the expensive embedding work: passage vectors per source, claim
-    # vectors per claim (a source/claim can be cited more than once).
-    passage_cache: dict[Any, tuple[list[str], list[list[float]]]] = {}
-    claim_vec_cache: dict[Any, list[float]] = {}
+    for p in pairs:
+        source_id = p.citation.get("source_id")
+        link = links[source_id]
+        if p.verdict:
+            claim_support.setdefault(p.claim["id"], []).append(p.verdict)
+        try:
+            await asyncio.to_thread(
+                repositories.update_citation_verdict, p.citation["id"],
+                verified=link == "alive", dead_link=link == "dead",
+                support=p.verdict, support_score=p.score, quote=p.quote or None,
+            )
+        except Exception as exc:
+            errors.append(f"verifier: saving a verdict failed: {exc}")
+        emit("citation_verified", run_id, node="verifier",
+             source_id=source_id, verified=link == "alive", dead_link=link == "dead",
+             link_state=link, stance=p.citation.get("stance", "supporting"),
+             support=p.verdict, support_score=p.score)
 
-    for cl in claims:
-        claim_text = str(cl.get("text") or "").strip()
-        for cit in cl.get("citations") or []:
-            if checked >= _MAX_CITATIONS:
-                break
-            checked += 1
-            citation_id = cit.get("id")
-            source_id = cit.get("source_id")
-            stance = cit.get("stance", "supporting")
-
-            source = source_cache.get(source_id)
-            if source is None and source_id is not None:
-                try:
-                    source = await asyncio.to_thread(repositories.get_source, source_id)
-                except Exception:
-                    source = None
-                source_cache[source_id] = source or {}
-
-            # --- liveness (link alive?) ---
-            alive = False
-            try:
-                canonical = (source or {}).get("canonical_id") or ""
-                url = (source or {}).get("url")
-                if canonical.startswith("doi:"):
-                    alive = True
-                    emit("log", run_id, node="verifier",
-                         message=f"verify {canonical} -> 200 (doi)")
-                elif url:
-                    alive, _code = await check_url_alive(url)
-                    emit("log", run_id, node="verifier",
-                         message=f"verify {url} -> {_code if alive else 'dead'}")
-                else:
-                    alive = False
-            except Exception as exc:
-                errors.append(f"verifier: check failed for source {source_id}: {exc}")
-                alive = False
-
-            # --- entailment (does the source back the claim?) ---
-            support: Optional[str] = None
-            support_score: Optional[float] = None
-            quote: Optional[str] = None
-            try:
-                if claim_text and source_id is not None:
-                    cached = passage_cache.get(source_id)
-                    if cached is None:
-                        text = (source or {}).get("full_text") or (source or {}).get("abstract") or ""
-                        # No stored text would force an honest 'unverifiable'. Before
-                        # giving up, try ONE bounded live fetch of the source URL —
-                        # the most common and most fixable entailment gap (web
-                        # sources that stored only a title/abstract). SSRF-guarded by
-                        # fetch_text; persisted so later passes/UI reuse it.
-                        if not text and fetched < _MAX_FULLTEXT_FETCH:
-                            url = (source or {}).get("url")
-                            if url:
-                                fetched += 1
-                                try:
-                                    html = await fetch_text(url)
-                                    body = extract_main_text(html, url) if html else ""
-                                except Exception:
-                                    body = ""
-                                if body and len(body) > 200:
-                                    text = body[:_FULLTEXT_FETCH_CHARS]
-                                    try:
-                                        await asyncio.to_thread(
-                                            repositories.set_source_fulltext, source_id, text
-                                        )
-                                    except Exception:
-                                        pass
-                                    emit("log", run_id, node="verifier",
-                                         message=f"fulltext fetch source {source_id} -> ok ({len(body)} chars)")
-                        passages = _passages(text)
-                        pvecs: list[list[float]] = []
-                        if passages:
-                            try:
-                                pvecs = await embedder.aembed_texts(passages)
-                            except Exception:
-                                pvecs = []
-                        cached = (passages, pvecs)
-                        passage_cache[source_id] = cached
-                    passages, pvecs = cached
-
-                    claim_id = cl.get("id")
-                    claim_vec = claim_vec_cache.get(claim_id) if claim_id is not None else None
-                    if claim_vec is None and passages:
-                        try:
-                            claim_vec = await embedder.aembed_query(claim_text)
-                        except Exception:
-                            claim_vec = None
-                        # Cache ONLY a successful, non-empty vector (and only for a
-                        # real claim id). A transient embed failure is left uncached
-                        # so it retries on the next source instead of permanently
-                        # disabling the prefilter for this claim, and a None id can
-                        # never collide other claims onto one cache entry.
-                        if claim_vec and claim_id is not None:
-                            claim_vec_cache[claim_id] = claim_vec
-
-                    support, support_score, quote = await _verify_support(
-                        claim_text, source,
-                        claim_vec=claim_vec, passages=passages, passage_vecs=pvecs,
-                        votes=votes, escalate_model=escalate_model,
-                    )
-                    if support:
-                        emit("log", run_id, node="verifier",
-                             message=f"entail claim->source {source_id}: {support}"
-                                     + (f" ({support_score:.2f})" if support_score is not None else ""))
-            except Exception as exc:
-                errors.append(f"verifier: entailment failed for source {source_id}: {exc}")
-
-            if citation_id is not None:
-                verdicts[citation_id] = alive
-                try:
-                    await asyncio.to_thread(
-                        repositories.update_citation_verdict, citation_id,
-                        verified=alive, dead_link=not alive,
-                        support=support, support_score=support_score, quote=quote or None,
-                    )
-                except Exception:
-                    pass
-
-            # Record the entailment verdict against its claim for the grounding
-            # breakdown and re-research targeting (the claim's subtopic is what
-            # would be re-researched if its sources don't back it).
-            if support:
-                claim_key = cl.get("id")
-                claim_support.setdefault(claim_key, []).append(support)
-                claim_subtopic.setdefault(claim_key, cl.get("subtopic_id"))
-
-            emit("citation_verified", run_id, node="verifier",
-                 source_id=source_id, verified=alive, dead_link=not alive, stance=stance,
-                 support=support, support_score=support_score)
-        if checked >= _MAX_CITATIONS:
-            break
-
-    # A claim is fatal if it HAS citations and ALL of them are dead (liveness).
-    fatal_bool = False
-    for cl in claims:
-        cits = cl.get("citations") or []
-        checked_cits = [c for c in cits if c.get("id") in verdicts]
-        if not checked_cits:
-            continue
-        if all(verdicts.get(c.get("id")) is False for c in checked_cits):
-            fatal_bool = True
-            try:
-                await asyncio.to_thread(repositories.set_claim_status, cl["id"], "unsupported")
-            except Exception:
-                pass
-            notes.append({
-                "claim_id": cl.get("id"), "issue": "all_citations_dead",
-                "subtopic_id": cl.get("subtopic_id"),
-                "text": cl.get("text", "")[:200],
-                "reflection": (
-                    "All cited sources for this claim are dead links — re-synthesize "
-                    "this point using only the live, verifiable sources."
-                ),
-            })
-
-    verifier_fatal = bool(fatal_bool and iteration < max_iters)
+    # --- claims that cannot stand as they are ---
+    checked_claims = {p.claim["id"]: p.claim for p in pairs}
+    dead_claims = {
+        cid for cid in checked_claims
+        if all(links[p.citation.get("source_id")] == "dead" for p in pairs if p.claim["id"] == cid)
+    }
+    unsupported = _claims_with_best(pairs, "unsupported") - dead_claims
+    for cid in dead_claims | unsupported:
+        try:
+            await asyncio.to_thread(repositories.set_claim_status, cid, "unsupported")
+        except Exception:
+            pass
 
     # --- fold entailment back into the report: grounding-weighted certainty ---
     # The synthesizer saved `certainty` as the avg retrieval SCORE of cited
@@ -620,63 +587,73 @@ async def verifier(state: dict) -> dict:
         )
         await asyncio.to_thread(repositories.update_report_quality, run_id, scorecard)
         emit("report_quality", run_id, node="verifier", quality=scorecard)
+        relevance = scorecard["answer_relevance"]
         emit("log", run_id, node="verifier",
              message=f"quality: overall {int(scorecard['overall'] * 100)}% "
                      f"(precision {int(scorecard['citation_precision'] * 100)}%, "
                      f"coverage {int(scorecard['citation_coverage'] * 100)}%, "
-                     f"relevance {int(scorecard['answer_relevance'] * 100)}%)")
+                     f"relevance {'not measured' if relevance is None else f'{int(relevance * 100)}%'})")
     except Exception as exc:
         errors.append(f"verifier: quality scorecard failed: {exc}")
 
-    # --- entailment-driven re-research ---
-    # A claim whose citations ALL came back 'unsupported' (the source text
-    # actively fails to back it — not merely 'unverifiable') is the strongest
-    # signal the report is asserting something its evidence doesn't support.
-    # Route that claim's subtopic back to the researcher to find evidence that
-    # actually backs (or refutes) it. Bounded hard: at most ``_MAX_RERESEARCH``
-    # subtopics per pass, each re-researched at most once across the run, and
-    # only while under the verifier iteration cap.
-    already_reresearched = set(state.get("reresearched_subtopic_ids") or [])
+    # --- rewrite once? ---
+    # Claims whose sources actively fail to back them (not merely 'unverifiable') are
+    # the strongest signal that the report asserts too much. Their sub-questions go back
+    # to the researcher for evidence that confirms or refutes them; claims that only
+    # lost their pages are rewritten from the sources that remain.
+    failed = len(dead_claims) + len(unsupported)
+    material = (
+        failed >= _REWRITE_SHARE * len(checked_claims)
+        and (failed >= 2 or failed == len(checked_claims))
+    )
+    languages = max(1, len(state.get("report_languages") or []))
+    rewrite = bool(
+        failed and material and may_rewrite
+        and budget.fits(languages + 2, keep_essential=False)
+    )
     reresearch: list[int] = []
-    for claim_key, verdicts_list in claim_support.items():
-        ranked = [v for v in verdicts_list if v in _SUPPORTIVENESS]
-        if not ranked:
-            continue
-        best = max(ranked, key=lambda v: _SUPPORTIVENESS[v])
-        if best != "unsupported":
-            continue
-        sid = claim_subtopic.get(claim_key)
-        if not isinstance(sid, int) or sid in already_reresearched or sid in reresearch:
-            continue
-        reresearch.append(sid)
-        ctext = claim_text_by_id.get(claim_key, "")
-        notes.append({
-            "claim_id": claim_key, "issue": "sources_do_not_support",
-            "subtopic_id": sid, "text": ctext[:200],
-            "reflection": (
-                "The previously cited sources did NOT support this claim. Find "
-                f'sources that DIRECTLY confirm or refute: "{ctext[:140]}".'
-            ),
-        })
-        if len(reresearch) >= _MAX_RERESEARCH:
-            break
+    if rewrite:
+        for cid in sorted(dead_claims):
+            notes.append(_note(
+                checked_claims[cid], "all_citations_dead",
+                "The pages cited for this claim no longer exist. Support it with another "
+                "listed source or leave it out",
+            ))
+        for cid in sorted(unsupported):
+            claim = checked_claims[cid]
+            sid = claim.get("subtopic_id")
+            if isinstance(sid, int) and sid not in reresearch and len(reresearch) < _MAX_RERESEARCH:
+                reresearch.append(sid)
+            notes.append(_note(
+                claim, "sources_do_not_support",
+                "The sources cited for this claim do not support it. Look for sources that "
+                "directly confirm or refute it",
+            ))
 
-    needs_evidence = bool(reresearch and not verifier_fatal and iteration < max_iters)
-
+    dead_ids = {sid for sid, link in links.items() if link == "dead"}
     out: dict = {
         "verifier_iteration": iteration + 1,
-        "verifier_fatal": verifier_fatal,
-        "verifier_needs_evidence": needs_evidence,
+        "verifier_fatal": rewrite and not reresearch,
+        "verifier_needs_evidence": bool(reresearch),
         "verifier_notes": notes,
+        "dead_source_ids": sorted(dead_ids | set(state.get("dead_source_ids") or [])),
+        "llm_calls": budget.spent,
     }
-    if needs_evidence:
-        out["reresearch_subtopic_ids"] = reresearch
-        # Mark them retried NOW so the next verifier pass can't pick them again
-        # even if re-research fails to find supporting evidence (no oscillation).
-        out["reresearched_subtopic_ids"] = reresearch
+    if rewrite:
         emit("log", run_id, node="verifier",
-             message=f"re-research: {len(reresearch)} subtopic(s) whose sources "
-                     "do not support their claims")
+             message=f"rewriting the report: {len(dead_claims)} claim(s) lost their sources, "
+                     f"{len(unsupported)} are not backed by theirs")
+    if reresearch:
+        out["reresearch_subtopic_ids"] = reresearch
+        out["reresearched_subtopic_ids"] = reresearch
     if errors:
         out["errors"] = errors
     return out
+
+
+def _note(claim: dict, issue: str, advice: str) -> dict:
+    text = str(claim.get("text") or "")
+    return {
+        "claim_id": claim.get("id"), "issue": issue, "subtopic_id": claim.get("subtopic_id"),
+        "text": text[:200], "reflection": f'{advice}: "{text[:140]}".',
+    }

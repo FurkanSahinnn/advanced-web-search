@@ -10,15 +10,16 @@ real ids. On any failure this node is a no-op (returns {}).
 from __future__ import annotations
 
 import asyncio
-import json
-from typing import Any
 
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...utils.text import truncate
-from ..events import emit
+from ..events import emit, warn_llm
+from .common import CallBudget, as_list, traced
 
 
+@traced("moderator")
 async def moderator(state: dict) -> dict:
     run_id = state["run_id"]
     project_id = state["project_id"]
@@ -45,23 +46,28 @@ async def moderator(state: dict) -> dict:
     user = (
         f"CURRENT SUB-QUESTIONS:\n{listing}\n\n"
         f"Propose up to {n} ADDITIONAL under-covered angles that are NOT already "
-        "covered above. Return ONLY a JSON array of objects:\n"
-        '  {"question": str, "perspective": str, "rationale": str}\n'
-        f"Reply in this LANGUAGE: {language}. Output the JSON array only."
+        "covered above. Return ONLY a JSON object of this form:\n"
+        '  {"subtopics": [{"question": str, "perspective": str, "rationale": str}]}\n'
+        "Use an empty array if nothing important is missing. "
+        f"Write in this LANGUAGE: {language}. JSON only, no prose, no code fences."
     )
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
 
+    budget = CallBudget(state, "moderator")
+    if not budget.allow():
+        return {}
+    used = {"llm_calls": budget.spent}
     try:
         raw = await chat_json("moderator", messages)
-    except Exception:
-        return {}
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="moderator")
+        return {"errors": [f"moderator: chat_json failed: {exc}"], **used}
 
-    extra = _coerce_list(raw)
-    if not extra:
-        return {}
+    extra = as_list(raw, "subtopics", "questions", "items", "angles", "gaps")
 
     new_items: list[dict] = []
     for it in extra:
@@ -79,7 +85,7 @@ async def moderator(state: dict) -> dict:
             break
 
     if not new_items:
-        return {}
+        return used
 
     # --- rebuild full node list: existing (old id -> temp_id) + appended new top-level nodes ---
     nodes: list[dict] = []
@@ -116,7 +122,7 @@ async def moderator(state: dict) -> dict:
     try:
         persisted = await asyncio.to_thread(repositories.replace_subtopics, project_id, nodes)
     except Exception:
-        return {}
+        return used
 
     updated: list[dict] = []
     new_emitted: list[dict] = []
@@ -139,25 +145,4 @@ async def moderator(state: dict) -> dict:
     for st in new_emitted:
         emit("subtopic", run_id, node="moderator", subtopic=st)
 
-    return {"subtopics": updated}
-
-
-def _coerce_list(raw: Any) -> list:
-    if raw is None:
-        return []
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, dict):
-        for key in ("subtopics", "questions", "items", "angles", "gaps"):
-            v = raw.get(key)
-            if isinstance(v, list):
-                return v
-        if "question" in raw:
-            return [raw]
-        return []
-    if isinstance(raw, str):
-        try:
-            return _coerce_list(json.loads(raw))
-        except Exception:
-            return []
-    return []
+    return {"subtopics": updated, **used}

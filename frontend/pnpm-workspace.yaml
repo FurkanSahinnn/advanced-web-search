@@ -6,3 +6,8 @@ allowBuilds:
   esbuild: true
 onlyBuiltDependencies:
   - esbuild
+# The jsx-a11y rules work with ESLint 10; the plugin only has not widened its
+# peer range yet (jsx-eslint/eslint-plugin-jsx-a11y).
+peerDependencyRules:
+  allowedVersions:
+    "eslint-plugin-jsx-a11y>eslint": "10"

@@ -1,164 +1,245 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
-  ReactFlow,
   Background,
   Controls,
+  Handle,
   Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useNodesInitialized,
+  useReactFlow,
   type Edge,
   type Node,
-  MarkerType,
+  type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { SubtopicOut } from "../lib/types";
+import { useLang } from "../lib/i18n";
+import { useTheme } from "../lib/theme";
+import { scrollBehavior } from "../lib/useMediaQuery";
 import { cn } from "../lib/cn";
 
-interface FlowData extends Record<string, unknown> {
-  label: string;
-  perspective: string | null;
-  isRoot: boolean;
-  status: string;
-}
+type TopicNodeType = Node<
+  {
+    label: string;
+    perspective: string | null;
+    isRoot: boolean;
+    /** Null until sources have been looked for. */
+    sources: number | null;
+  },
+  "topic"
+>;
 
-const COL_W = 280;
-const ROW_H = 92;
+const COL_W = 330;
+const ROW_H = 124;
+const NODE_W = 260;
 
-// Tiered layout by depth: each depth is a column; nodes stack vertically.
+/** A tidy tree from left to right: leaves on rows, parents beside their middle. */
 function layout(
   rootQuery: string,
   tree: SubtopicOut[],
-): { nodes: Node<FlowData>[]; edges: Edge[] } {
-  const nodes: Node<FlowData>[] = [];
+  sourceCounts: ReadonlyMap<number, number>,
+): { nodes: TopicNodeType[]; edges: Edge[] } {
+  const nodes: TopicNodeType[] = [];
   const edges: Edge[] = [];
+  let row = 0;
 
-  const ROOT_ID = "root";
-  nodes.push({
-    id: ROOT_ID,
-    type: "topic",
-    position: { x: 0, y: 0 },
-    data: { label: rootQuery, perspective: null, isRoot: true, status: "root" },
-    sourcePosition: Position.Right,
-    targetPosition: Position.Left,
-  });
-
-  // group flattened nodes by depth
-  const byDepth = new Map<number, SubtopicOut[]>();
-  const walk = (nodesList: SubtopicOut[]) => {
-    for (const n of nodesList) {
-      const arr = byDepth.get(n.depth) ?? [];
-      arr.push(n);
-      byDepth.set(n.depth, arr);
-      if (n.children?.length) walk(n.children);
-    }
-  };
-  walk(tree);
-
-  const yCursor = new Map<number, number>();
-  const maxDepth = Math.max(0, ...[...byDepth.keys()]);
-
-  // Center root vertically against the tallest column.
-  const tallest = Math.max(1, ...[...byDepth.values()].map((a) => a.length));
-  nodes[0].position = { x: 0, y: ((tallest - 1) * ROW_H) / 2 };
-
-  for (let d = 0; d <= maxDepth; d++) {
-    const list = byDepth.get(d) ?? [];
-    list.sort((a, b) => a.ord - b.ord);
-    list.forEach((st) => {
-      const col = d + 1;
-      const y = yCursor.get(d) ?? 0;
-      yCursor.set(d, y + 1);
-      nodes.push({
-        id: String(st.id),
-        type: "topic",
-        position: { x: col * COL_W, y: y * ROW_H },
-        data: {
-          label: st.question,
-          perspective: st.perspective ?? null,
-          isRoot: false,
-          status: st.status,
-        },
-        sourcePosition: Position.Right,
-        targetPosition: Position.Left,
+  const place = (
+    id: string,
+    column: number,
+    data: TopicNodeType["data"],
+    children: SubtopicOut[],
+  ): number => {
+    const ys = [...children]
+      .sort((a, b) => a.ord - b.ord)
+      .map((child) => {
+        const childId = String(child.id);
+        edges.push({
+          id: `${id}-${childId}`,
+          source: id,
+          target: childId,
+          type: "smoothstep",
+        });
+        return place(
+          childId,
+          column + 1,
+          {
+            label: child.question,
+            perspective: child.perspective,
+            isRoot: false,
+            sources: sourceCounts.size
+              ? (sourceCounts.get(child.id) ?? 0)
+              : null,
+          },
+          child.children ?? [],
+        );
       });
-      const parent = st.parent_id != null ? String(st.parent_id) : ROOT_ID;
-      edges.push({
-        id: `e-${parent}-${st.id}`,
-        source: parent,
-        target: String(st.id),
-        type: "smoothstep",
-        markerEnd: { type: MarkerType.ArrowClosed, color: "#353c45" },
-      });
+    const y = ys.length ? (ys[0] + ys[ys.length - 1]) / 2 : row++ * ROW_H;
+    nodes.push({
+      id,
+      type: "topic",
+      position: { x: column * COL_W, y },
+      data,
     });
-  }
-
+    return y;
+  };
+  place(
+    "root",
+    0,
+    { label: rootQuery, perspective: null, isRoot: true, sources: null },
+    tree,
+  );
   return { nodes, edges };
 }
 
-function TopicNode({ data }: { data: FlowData }) {
+function TopicNode({ data }: NodeProps<TopicNodeType>) {
+  const { t } = useLang();
   return (
     <div
+      style={{ width: NODE_W }}
       className={cn(
-        "max-w-[248px] rounded-lg border px-3 py-2 text-xs shadow-sm",
+        "rounded-lg border bg-[var(--color-surface)] px-3 py-2 text-[13px]",
         data.isRoot
-          ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
-          : "border-[var(--color-border-strong)] bg-[var(--color-elevated)]",
+          ? "border-[var(--color-accent-text)] font-semibold"
+          : "border-[var(--color-border-strong)]",
       )}
     >
+      {!data.isRoot && <Handle type="target" position={Position.Left} />}
       <p
-        className={cn(
-          "line-clamp-3 leading-snug",
-          data.isRoot
-            ? "font-semibold text-[var(--color-accent)]"
-            : "text-[var(--color-fg)]",
-        )}
+        title={data.label}
+        className="line-clamp-3 leading-snug text-[var(--color-fg)]"
       >
         {data.label}
       </p>
-      {data.perspective && (
-        <span className="mt-1.5 inline-block rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-          {data.perspective}
-        </span>
-      )}
+      <p className="mt-1 truncate text-xs text-[var(--color-muted)] empty:hidden">
+        {[
+          data.perspective,
+          data.sources !== null &&
+            t(data.sources === 1 ? "graph.source" : "graph.sources", {
+              n: data.sources,
+            }),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
 
 const nodeTypes = { topic: TopicNode };
+const FIT = { padding: 0.12, maxZoom: 1 };
 
+/** Keeps the whole graph in view while questions are still being added. */
+function KeepInView({ count }: { count: number }) {
+  const { fitView } = useReactFlow();
+  const measured = useNodesInitialized();
+  useEffect(() => {
+    if (measured)
+      void fitView({
+        ...FIT,
+        duration: scrollBehavior() === "smooth" ? 250 : 0,
+      });
+  }, [measured, count, fitView]);
+  return null;
+}
+
+/** The question and its sub-questions; an outline where a graph has no room. */
 export function TopicGraph({
   rootQuery,
   subtopics,
-  className,
+  sourceCounts,
+  outline = false,
 }: {
   rootQuery: string;
   subtopics: SubtopicOut[];
-  className?: string;
+  sourceCounts: ReadonlyMap<number, number>;
+  outline?: boolean;
 }) {
+  const { t, lang } = useLang();
+  const theme = useTheme();
   const { nodes, edges } = useMemo(
-    () => layout(rootQuery, subtopics),
-    [rootQuery, subtopics],
+    () => layout(rootQuery, subtopics, sourceCounts),
+    [rootQuery, subtopics, sourceCounts],
   );
 
+  if (outline)
+    return (
+      <div className="px-4 py-4">
+        <p className="text-sm font-semibold leading-snug">{rootQuery}</p>
+        {subtopics.length ? (
+          <Outline topics={subtopics} sourceCounts={sourceCounts} />
+        ) : (
+          <p className="mt-3 text-xs text-[var(--color-muted)]">
+            {t("graph.empty")}
+          </p>
+        )}
+      </div>
+    );
+
   return (
-    <div className={cn("h-full w-full", className)}>
+    <ReactFlowProvider>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        colorMode={theme}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={FIT}
         proOptions={{ hideAttribution: true }}
         nodesDraggable={false}
         nodesConnectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
         elementsSelectable={false}
-        minZoom={0.2}
+        minZoom={0.15}
         maxZoom={1.5}
+        aria-label={t("research.graph")}
       >
-        <Background color="#262b32" gap={20} />
+        <Background gap={22} />
         <Controls
+          key={lang}
           showInteractive={false}
-          className="!border-[var(--color-border)] !bg-[var(--color-surface)]"
+          aria-label={t("graph.controls")}
         />
+        <KeepInView count={nodes.length} />
       </ReactFlow>
-    </div>
+    </ReactFlowProvider>
+  );
+}
+
+function Outline({
+  topics,
+  sourceCounts,
+}: {
+  topics: SubtopicOut[];
+  sourceCounts: ReadonlyMap<number, number>;
+}) {
+  const { t } = useLang();
+  return (
+    <ul className="mt-3 space-y-3 border-l border-[var(--color-border-strong)] pl-3.5">
+      {[...topics]
+        .sort((a, b) => a.ord - b.ord)
+        .map((topic) => {
+          const n = sourceCounts.get(topic.id) ?? 0;
+          return (
+            <li key={topic.id}>
+              <p className="text-sm leading-snug">{topic.question}</p>
+              <p className="mt-0.5 text-xs text-[var(--color-muted)] empty:hidden">
+                {[
+                  topic.perspective,
+                  sourceCounts.size > 0 &&
+                    t(n === 1 ? "graph.source" : "graph.sources", { n }),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              {topic.children?.length > 0 && (
+                <Outline topics={topic.children} sourceCounts={sourceCounts} />
+              )}
+            </li>
+          );
+        })}
+    </ul>
   );
 }

@@ -1,67 +1,51 @@
 """
-Repo-search run lifecycle + SSE bridge.
+Repo searches: what a search does and which states it goes through.
 
-``run_repo_stream(search_id)`` drives a single repo-discovery run to completion,
-yielding the custom event frames the nodes emit. Much slimmer than the research
-runner: the flow is linear + loopless + no-HITL, so there is NO checkpointer, no
-PAUSED/resume branch, and no ``aget_state`` — every run is FRESH. Keeps the
-proven cooperative-cancel + per-run LLM cost accounting.
+    created -> running -> done | error | cancelled;  resume: error -> created
+
+Slimmer than ``graph/runner.py``: the flow is linear, needs no approval and has
+no checkpoints, so "resume" runs the (short) search again from the start.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from typing import AsyncIterator
+import logging
+import traceback
+from typing import Any, AsyncIterator, Optional
 
 from ... import config, github
 from ...config import get_settings
 from ...db import repositories
-from ...llm.provider import begin_cost_capture, reset_cost_capture
+from ...llm.errors import LLMError, redact
+from ...llm.provider import begin_cost_capture, use_run_llm
+from ..events import begin_run, failure_frame
+from ..run_manager import (
+    CostMeter,
+    Driver,
+    Job,
+    RunNotFoundError,
+    RunStateError,
+    load_json,
+    manager,
+    queued_frame,
+)
 from .builder import get_repo_graph
 from .state import initial_state
 
-# search_id -> asyncio.Event, set by cancel() to interrupt an in-flight stream.
-_CANCEL_EVENTS: dict[int, "asyncio.Event"] = {}
+log = logging.getLogger("advanced_web_search.runs")
 
-# search_ids with a graph run currently streaming in THIS process. Single-flight
-# guard: this flow has no checkpointer, so a second concurrent open (SSE
-# reconnect / second tab) must NOT start a second graph run from START (which
-# would double the GitHub fan-out, race the card delete+insert, and double-count
-# cost). A reconnect that arrives while a run is in flight reports "running" and
-# returns; once the run leaves this set a later reconnect may safely re-run.
-_IN_FLIGHT: set[int] = set()
+ACTIVE = ("created", "running")
+INTERRUPTED = "The app was closed while this search was in progress."
 
 
-def _cancel_key(search_id: int) -> str:
-    return f"repo_cancel:{search_id}"
-
-
-def is_cancelled(search_id: int) -> bool:
-    try:
-        return bool(repositories.get_setting(_cancel_key(search_id)))
-    except Exception:
-        return False
-
-
-def _public_cost(acc: dict) -> dict:
-    return {
-        "prompt_tokens": int(acc.get("prompt_tokens", 0) or 0),
-        "completion_tokens": int(acc.get("completion_tokens", 0) or 0),
-        "total_tokens": int(acc.get("total_tokens", 0) or 0),
-        "cost_usd": round(float(acc.get("cost_usd", 0.0) or 0.0), 6),
-        "calls": int(acc.get("calls", 0) or 0),
-    }
-
-
-def _effective_repo_config(mode: str, authed: bool) -> dict:
+def _breadth(depth: Optional[str], authed: bool) -> dict:
     """Resolve breadth knobs: preset -> persisted override -> keyless clamp."""
     settings = get_settings()
-    depth = repositories.get_setting("repo_depth") or settings.repo_depth
-    try:
-        preset = config.repo_preset(depth)
-    except Exception:
-        preset = {}
+    preset = config.repo_preset(
+        depth or repositories.get_setting("repo_depth") or settings.repo_depth
+    )
 
     def _pick(key: str, fallback):
         v = repositories.get_setting(f"repo_{key}")
@@ -88,158 +72,172 @@ def _effective_repo_config(mode: str, authed: bool) -> dict:
     return cfg
 
 
-async def run_repo_stream(search_id: int) -> AsyncIterator[dict]:
+async def _drive(job: Job) -> None:
+    search_id = job.id
+    if not await asyncio.to_thread(
+        repositories.transition_repo_search, search_id, "running", allowed=("created",)
+    ):
+        return  # cancelled while it was queued
     search = await asyncio.to_thread(repositories.get_repo_search, search_id, False)
-    if not search:
-        yield {"type": "error", "run_id": search_id, "data": {"message": "search not found"}}
-        return
-
-    # A cancelled search is terminal (reconnect-safe short-circuit).
-    if search.get("status") == "cancelled" or await asyncio.to_thread(is_cancelled, search_id):
-        await asyncio.to_thread(repositories.set_repo_search_status, search_id, "cancelled")
-        yield {"type": "run_finished", "run_id": search_id, "data": {"status": "cancelled"}}
-        return
-
-    # Already finished: this flow has NO checkpoint, so re-opening the stream
-    # would otherwise RE-RUN the whole search (double GitHub fan-out). Searches
-    # are single-use (like runs) — a new query mints a new search. Report the
-    # terminal status and let the client load cards from the detail endpoint.
-    if search.get("status") in ("done", "error"):
-        yield {"type": "run_finished", "run_id": search_id,
-               "data": {"status": search.get("status")}}
-        return
-
-    mode = search.get("mode", "search")
-    ui_language = search.get("ui_language", "tr")
-    query = search.get("query") or ""
-    try:
-        filters = json.loads(search.get("filters")) if search.get("filters") else {}
-        if not isinstance(filters, dict):
-            filters = {}
-    except Exception:
-        filters = {}
-
     authed = github.has_github_token()
 
-    # Single-flight: a run for this search is already streaming — don't start a
-    # second concurrent graph run. Report running and stop; the client reconnects
-    # and the terminal guard serves cards once the in-flight run finishes.
-    if search_id in _IN_FLIGHT:
-        yield {"type": "run_started", "run_id": search_id,
-               "data": {"mode": mode, "authed": authed, "already_running": True}}
-        return
-
-    cfg = await asyncio.to_thread(_effective_repo_config, mode, authed)
-
-    graph = get_repo_graph()
-    run_cfg = {"recursion_limit": 50}  # no checkpointer -> no configurable.thread_id
-
-    inp = initial_state(
-        search_id=search_id, mode=mode, ui_language=ui_language, query=query,
-        filters=filters, authed=authed,
-        max_candidates=cfg["max_candidates"], top_n=cfg["top_n"],
-        enrich_top_k=cfg["enrich_top_k"], query_variants=cfg["query_variants"],
-        comparison_enabled=cfg["comparison_enabled"],
+    begin_run(search_id)
+    meter = CostMeter(
+        begin_cost_capture(),
+        lambda cost: repositories.add_repo_search_cost(search_id, cost),
+        lambda: repositories.get_repo_search(search_id, False),
+        job.publish, search_id,
     )
-    await asyncio.to_thread(repositories.set_repo_search_status, search_id, "running")
-    # A repo run is single-pass; a re-run (reconnect) restarts from START, so zero
-    # the cost first — add_repo_search_cost then accumulates only THIS run's spend.
-    await asyncio.to_thread(repositories.reset_repo_search_cost, search_id)
-    _IN_FLIGHT.add(search_id)
-    yield {"type": "run_started", "run_id": search_id,
-           "data": {"mode": mode, "authed": authed}}
-    iterator = graph.astream(inp, run_cfg, stream_mode="custom")
-
-    cost_acc = begin_cost_capture()
-    cancel_event = asyncio.Event()
-    _CANCEL_EVENTS[search_id] = cancel_event
-    if await asyncio.to_thread(is_cancelled, search_id):
-        cancel_event.set()
-    cancel_wait = asyncio.ensure_future(cancel_event.wait())
-
-    cancelled = False
-    nxt = None
+    job.publish({"type": "run_started", "run_id": search_id,
+                 "data": {"mode": search["mode"], "authed": authed}})
+    final = None
     try:
-        while True:
-            nxt = asyncio.ensure_future(iterator.__anext__())
-            await asyncio.wait({nxt, cancel_wait}, return_when=asyncio.FIRST_COMPLETED)
-            if not nxt.done():
-                nxt.cancel()
-                try:
-                    await nxt
-                except BaseException:
-                    pass
-                cancelled = True
-                break
-            try:
-                ev = nxt.result()
-            except StopAsyncIteration:
-                break
-            yield ev
-            if cancel_event.is_set():
-                cancelled = True
-                break
+        own = load_json(search["config"])
+        use_run_llm(own.get("active_llm"))
+        inp = initial_state(
+            search_id=search_id, mode=search["mode"], ui_language=search["ui_language"],
+            query=search["query"] or "", filters=load_json(search["filters"]), authed=authed,
+            **await asyncio.to_thread(_breadth, own.get("depth"), authed),
+        )
+        async for frame in get_repo_graph().astream(
+            inp, {"recursion_limit": 50}, stream_mode="custom"
+        ):
+            if frame["type"] == "repo_finished":
+                final = frame  # last, after the cost
+                continue
+            job.publish(frame)
+            if frame["type"] == "node_started":
+                await meter.save()
+        await meter.save()
     except asyncio.CancelledError:
+        await meter.save()
         raise
     except Exception as exc:
-        await asyncio.to_thread(repositories.set_repo_search_status, search_id, "error", str(exc))
-        try:
-            if isinstance(cost_acc, dict) and (cost_acc.get("calls") or 0) > 0:
-                await asyncio.to_thread(repositories.add_repo_search_cost, search_id, cost_acc)
-        except Exception:
-            pass
-        yield {"type": "error", "run_id": search_id, "data": {"message": str(exc)}}
+        await meter.save()
+        final = failure_frame(search_id, exc)
+        if not isinstance(exc, LLMError):
+            log.error("repo search %s failed:\n%s", search_id,
+                      redact("".join(traceback.format_exception(exc))))
+        if not await asyncio.to_thread(
+            repositories.transition_repo_search, search_id, "error", allowed=("running",),
+            error=final["data"]["message"],
+        ):
+            final = None
+    if final := final or await _state_frame(search_id):
+        job.publish(final)
+
+
+async def _stopped(job: Job) -> None:
+    if job.stop_reason == "delete":
         return
-    finally:
-        cancel_wait.cancel()
-        if nxt is not None and not nxt.done():
-            nxt.cancel()
-            try:
-                await nxt
-            except BaseException:
-                pass
-        try:
-            await iterator.aclose()
-        except Exception:
-            pass
-        if _CANCEL_EVENTS.get(search_id) is cancel_event:
-            _CANCEL_EVENTS.pop(search_id, None)
-        # Leave the single-flight set so a later reconnect may re-run if this run
-        # was interrupted (client disconnect) before the finalizer marked it done.
-        _IN_FLIGHT.discard(search_id)
-        reset_cost_capture()
+    if job.stop_reason == "shutdown":
+        await asyncio.to_thread(_mark_interrupted, job.id)
+    if frame := await _state_frame(job.id):
+        job.publish(frame)
 
-    # Persist + surface this run's LLM token/cost.
-    if isinstance(cost_acc, dict) and (cost_acc.get("calls") or 0) > 0:
-        total = cost_acc
-        try:
-            await asyncio.to_thread(repositories.add_repo_search_cost, search_id, cost_acc)
-            row = await asyncio.to_thread(repositories.get_repo_search, search_id, False)
-            if row:
-                ti = int(row.get("tokens_in") or 0)
-                to = int(row.get("tokens_out") or 0)
-                total = {
-                    "prompt_tokens": ti, "completion_tokens": to,
-                    "total_tokens": ti + to,
-                    "cost_usd": float(row.get("cost_usd") or 0.0),
-                    "calls": int(row.get("llm_calls") or 0),
-                }
-        except Exception:
-            total = cost_acc
-        yield {"type": "run_cost", "run_id": search_id, "node": "finalizer",
-               "data": {"cost": _public_cost(total)}}
 
-    if cancelled or await asyncio.to_thread(is_cancelled, search_id):
-        await asyncio.to_thread(repositories.set_repo_search_status, search_id, "cancelled")
-        yield {"type": "run_finished", "run_id": search_id, "data": {"status": "cancelled"}}
-        return
+def _mark_interrupted(search_id: int) -> bool:
+    return repositories.transition_repo_search(
+        search_id, "error", allowed=ACTIVE, error=INTERRUPTED
+    )
 
-    # The finalizer node already marked status=done + emitted repo_finished.
+
+async def _state_frame(search_id: int) -> Optional[dict]:
+    """The event that corresponds to the search's stored status."""
+    search = await asyncio.to_thread(repositories.get_repo_search, search_id, False)
+    if search is None:
+        return None
+    status = search["status"]
+    if status == "error":
+        return {"type": "error", "run_id": search_id, "data": {"message": search["error"]}}
+    if status in ("done", "cancelled"):
+        return {"type": "repo_finished" if status == "done" else "run_finished",
+                "run_id": search_id, "node": "finalizer", "data": {"status": status}}
+    if status == "created":
+        return queued_frame(search_id)
+    return {"type": "status", "run_id": search_id, "data": {"status": status}}
+
+
+DRIVER = Driver("repo", _drive, _stopped, _state_frame)
+
+
+# --------------------------------------------------------------------------- #
+# What the API does with searches
+# --------------------------------------------------------------------------- #
+
+async def _require(search_id: int) -> dict:
+    search = await asyncio.to_thread(repositories.get_repo_search, search_id, False)
+    if search is None:
+        raise RunNotFoundError("search not found")
+    return search
+
+
+async def _refuse(search_id: int, action: str) -> RunStateError:
+    status = (await _require(search_id))["status"]
+    return RunStateError(f"Cannot {action} a search that is {status}.")
+
+
+def start(search_id: int) -> None:
+    """Start (or queue) a search that is ``created``."""
+    manager.submit(DRIVER, search_id)
+
+
+_KEEP = object()
+
+
+async def resume(search_id: int, active_llm: Any = _KEEP) -> None:
+    """Run a failed search again; ``active_llm`` as in ``graph.runner.resume``."""
+    search = await _require(search_id)
+    own = None
+    if active_llm is not _KEEP:
+        own = json.dumps({**load_json(search["config"]), "active_llm": active_llm})
+    if not await asyncio.to_thread(
+        repositories.transition_repo_search, search_id, "created", allowed=("error",), config=own
+    ):
+        raise await _refuse(search_id, "run again")
+    await manager.submit_again(DRIVER, search_id)
 
 
 async def cancel(search_id: int) -> None:
-    await asyncio.to_thread(repositories.set_setting, _cancel_key(search_id), True)
-    await asyncio.to_thread(repositories.set_repo_search_status, search_id, "cancelled")
-    ev = _CANCEL_EVENTS.get(search_id)
-    if ev is not None:
-        ev.set()
+    await _require(search_id)
+    if not await asyncio.to_thread(
+        repositories.transition_repo_search, search_id, "cancelled", allowed=ACTIVE
+    ):
+        raise await _refuse(search_id, "cancel")
+    await manager.stop("repo", search_id, "cancel")
+    frame = await _state_frame(search_id)
+    last = await asyncio.to_thread(repositories.last_event, "repo", search_id)
+    if frame and (last is None or last["type"] != frame["type"]):
+        await manager.record("repo", search_id, frame)
+
+
+async def delete(search_id: int) -> None:
+    """Stop the search and delete everything it produced."""
+    await asyncio.to_thread(repositories.transition_repo_search, search_id, "cancelled",
+                            allowed=(*ACTIVE, "error"))
+    await manager.stop("repo", search_id, "delete")
+    await asyncio.to_thread(repositories.delete_repo_search, search_id)
+
+
+async def follow(search_id: int, after: int = 0) -> AsyncIterator[dict]:
+    """The search's events after ``after``: stored ones, then live ones."""
+    async for row in manager.follow(DRIVER, search_id, after):
+        yield row
+
+
+async def run_repo_stream(search_id: int) -> AsyncIterator[dict]:
+    """Start a ``created`` search and yield its decoded events until it settles."""
+    search = await asyncio.to_thread(repositories.get_repo_search, search_id, False)
+    if search and search["status"] == "created" and manager.job("repo", search_id) is None:
+        start(search_id)
+    async for row in follow(search_id):
+        yield json.loads(row["payload"])
+
+
+async def recover() -> None:
+    """At startup: searches that were in progress when the process ended failed."""
+    for search_id in await asyncio.to_thread(
+        repositories.run_ids_with_status, ACTIVE, repo=True
+    ):
+        await asyncio.to_thread(_mark_interrupted, search_id)
+        await manager.record("repo", search_id, await _state_frame(search_id))

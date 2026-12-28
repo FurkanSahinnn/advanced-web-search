@@ -15,7 +15,10 @@ services:
     image: advanced-web-search:latest
     container_name: advanced-web-search
     ports:
-      - "8787:8787"
+      # Reachable from this computer only: the app has no login. To expose it on
+      # your network on purpose, change this to "8787:8787" and list the name or
+      # IP people will type in .env, e.g. AWSEARCH_ALLOWED_HOSTS=192.168.1.20
+      - "127.0.0.1:8787:8787"
     # Optional: pass API keys / overrides from a local .env (ignored if absent).
     env_file:
       - path: .env
@@ -34,7 +37,7 @@ services:
       # (already works on Docker Desktop for Windows/macOS).
       - "host.docker.internal:host-gateway"
     volumes:
-      # Persist the SQLite db, embedding-model cache (~hundreds of MB, downloaded
+      # Persist the SQLite db, embedding-model cache (~3.4 GB, downloaded
       # on first run) and HTTP cache so they survive container recreation.
       - aws-data:/data
     restart: unless-stopped
@@ -56,7 +59,10 @@ services:
     container_name: advanced-web-search-ollama
     profiles: ["ollama"]
     ports:
-      - "11434:11434"
+      # This computer only: Ollama has no authentication. The app reaches it over
+      # the compose network (http://ollama:11434) and does not need this port; use
+      # "11434:11434" only if other machines should be able to run your models.
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama-models:/root/.ollama
     restart: unless-stopped

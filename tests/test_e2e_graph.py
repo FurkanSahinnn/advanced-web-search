@@ -7,10 +7,10 @@ scoring, retrieval, SSE event stream and export are exercised.
 
 from __future__ import annotations
 
-
+import asyncio
+import importlib
 
 from advanced_web_search.db import repositories
-
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -55,7 +55,7 @@ async def test_full_run_no_approval(fresh_env, reset_graph):
     assert "plan" in types
     assert "source_found" in types
     assert "source_scored" in types
-    assert "token" in types
+    # Live text: test_runs.py::test_the_report_is_streamed_while_it_is_written
     assert "report" in types
     assert "run_finished" in types
 
@@ -214,9 +214,17 @@ async def test_cancel(fresh_env, reset_graph):
     assert repositories.get_run(run_id)["status"] == "cancelled"
 
 
-async def test_cancel_mid_stream(fresh_env, reset_graph):
+async def test_cancel_mid_stream(fresh_env, reset_graph, monkeypatch):
     """Cancelling WHILE a run streams ends it as cancelled (not done)."""
     from advanced_web_search.graph import runner
+
+    async def _never_ends(*_, **__):  # or a slow reader would cancel a finished run
+        await asyncio.Event().wait()
+        yield ""
+
+    # Not `from ..nodes import synthesizer`: that is the function of the same name.
+    node = importlib.import_module("advanced_web_search.graph.nodes.synthesizer")
+    monkeypatch.setattr(node, "chat_stream", _never_ends)
 
     repositories.set_setting("require_approval", False)
     repositories.set_setting("depth", "standard")
@@ -224,13 +232,14 @@ async def test_cancel_mid_stream(fresh_env, reset_graph):
     project_id, run_id = _make_project_and_run("Cancel me mid-run?")
 
     seen = []
-    async for ev in runner.run_stream(run_id):
-        seen.append(ev)
-        # Fire the cancel as soon as the run announces itself.
-        if ev.get("type") == "run_started":
-            await runner.cancel(run_id)
-        if ev.get("type") == "run_finished":
-            break
+    async with asyncio.timeout(30):
+        async for ev in runner.run_stream(run_id):
+            seen.append(ev)
+            # Fire the cancel as soon as the run announces itself.
+            if ev.get("type") == "run_started":
+                await runner.cancel(run_id)
+            if ev.get("type") == "run_finished":
+                break
 
     finished = [e for e in seen if e.get("type") == "run_finished"]
     assert finished, "stream must terminate with a run_finished frame"
@@ -245,8 +254,8 @@ async def test_cancel_mid_stream(fresh_env, reset_graph):
 # --------------------------------------------------------------------------- #
 
 async def test_export_after_run(fresh_env, reset_graph):
-    from advanced_web_search.graph import runner
     from advanced_web_search import export as export_mod
+    from advanced_web_search.graph import runner
 
     repositories.set_setting("require_approval", False)
     repositories.set_setting("depth", "standard")

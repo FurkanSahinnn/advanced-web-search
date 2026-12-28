@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { RefreshCw, TrendingUp } from "lucide-react";
-import { api, ApiError } from "../lib/api";
+import { ArrowRight } from "lucide-react";
+import { api } from "../lib/api";
+import { errorText } from "../lib/errors";
 import { useLang } from "../lib/i18n";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
+import { Notice } from "../components/ui/notice";
+import { NoModelBanner } from "../components/NoModelBanner";
+import { FilterField, RepoHeader } from "../components/RepoHeader";
 
 export function RepoTrending() {
   const { t, lang } = useLang();
@@ -27,49 +31,53 @@ export function RepoTrending() {
       });
       nav(`/repos/${search.id}`);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t("common.error"));
+      setError(errorText(e, t));
       setLoading(false);
     }
   };
 
   return (
-    <div className="mx-auto max-w-[720px] px-4 py-10">
-      <div className="mb-6 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
-          <TrendingUp size={22} />
-        </div>
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-[var(--color-fg)]">
-            {t("trending.title")}
-          </h1>
-          <p className="text-sm text-[var(--color-muted)]">
-            {t("trending.subtitle")}
-          </p>
-        </div>
-      </div>
+    <div className="mx-auto max-w-3xl px-4 py-7 sm:py-10">
+      <RepoHeader
+        title={t("trending.title")}
+        description={t("trending.subtitle")}
+      />
 
-      <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+      <NoModelBanner className="mb-4" />
+
+      <div className="rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
         <div className="grid grid-cols-2 gap-2">
-          <Input
-            placeholder={t("repo.language")}
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-          />
-          <Input
-            type="number"
-            placeholder={t("repo.minStars")}
-            value={minStars}
-            onChange={(e) => setMinStars(e.target.value)}
-          />
+          <FilterField label={t("repo.programmingLanguage")}>
+            <Input
+              placeholder="Python"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+            />
+          </FilterField>
+          <FilterField label={t("repo.minStars")}>
+            <Input
+              type="number"
+              min={0}
+              placeholder="0"
+              value={minStars}
+              onChange={(e) => setMinStars(e.target.value)}
+            />
+          </FilterField>
         </div>
         <div className="mt-3 flex justify-end">
           <Button onClick={load} disabled={loading}>
-            {loading ? <Spinner size={16} /> : <RefreshCw size={16} />}
-            {t("trending.refresh")}
+            {loading ? (
+              <Spinner size={16} className="text-current!" />
+            ) : (
+              <ArrowRight size={16} aria-hidden />
+            )}
+            {t("trending.show")}
           </Button>
         </div>
         {error && (
-          <p className="mt-2 text-xs text-[var(--color-danger)]">{error}</p>
+          <Notice tone="danger" className="mt-3" title={t("home.startFailed")}>
+            {error}
+          </Notice>
         )}
       </div>
     </div>

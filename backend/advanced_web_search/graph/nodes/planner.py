@@ -10,15 +10,17 @@ reassigns real ids) and streamed to the UI one subtopic at a time.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...utils.text import detect_language, truncate
-from ..events import emit
+from ..events import emit, warn_llm
+from .common import CallBudget, as_list, traced
 
 
+@traced("planner")
 async def planner(state: dict) -> dict:
     run_id = state["run_id"]
     project_id = state["project_id"]
@@ -47,29 +49,37 @@ async def planner(state: dict) -> dict:
         f"ROOT QUESTION:\n{root_query}\n\n"
         f"Decompose this into at most {max_subtopics} nested sub-questions that "
         "together comprehensively answer the root question.\n\n"
-        "Return ONLY a JSON array. Each element is an object:\n"
-        '  {"question": str, "perspective": str (a STORM-style angle/persona), '
-        '"rationale": str, "parent": int|null (0-based index into THIS array of '
-        'the parent question, or null for a top-level node), "depth": int}\n\n'
+        "Return ONLY a JSON object of this form:\n"
+        '  {"subtopics": [{"question": str, "perspective": str (a STORM-style '
+        'angle/persona), "rationale": str, "parent": int|null (0-based index into '
+        'THIS array of the parent question, or null for a top-level node), '
+        '"depth": int}]}\n\n'
         "Rules:\n"
+        "- Each question must make sense on its own, because it is used as a search query.\n"
         "- A parent index MUST refer to an EARLIER element in the array.\n"
         "- Top-level nodes have parent=null and depth=0.\n"
-        f"- Reply in this LANGUAGE: {language}.\n"
-        "- Output the JSON array only, no prose, no code fences."
+        f"- Write in this LANGUAGE: {language}.\n"
+        "- JSON only, no prose, no code fences."
     )
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
 
+    budget = CallBudget(state, "planner")
+    budget.spend()
     raw: Any = None
     try:
         raw = await chat_json("planner", messages)
-    except Exception as exc:  # defensive: never crash the run
+    except Exception as exc:  # defensive: degrade to researching the root question
+        reraise_blocking(exc)
+        warn_llm(exc, node="planner")
         errors.append(f"planner: chat_json failed: {exc}")
         raw = None
 
-    items = _coerce_list(raw)
+    items = as_list(raw, "subtopics", "questions", "items", "nodes", "plan", "tree")
+    if not items and isinstance(raw, dict) and "question" in raw:
+        items = [raw]
     if not items:
         # Degrade gracefully: at least research the root question itself.
         errors.append("planner: empty/invalid plan; falling back to root query")
@@ -119,7 +129,7 @@ async def planner(state: dict) -> dict:
         persisted = await asyncio.to_thread(repositories.replace_subtopics, project_id, nodes)
     except Exception as exc:
         errors.append(f"planner: replace_subtopics failed: {exc}")
-        return {"language": language, "errors": errors}
+        return {"language": language, "errors": errors, "llm_calls": budget.spent}
 
     subtopics: list[dict] = []
     for p in persisted:
@@ -140,30 +150,7 @@ async def planner(state: dict) -> dict:
     for st in subtopics:
         emit("subtopic", run_id, node="planner", subtopic=st)
 
-    out: dict = {"subtopics": subtopics, "language": language}
+    out: dict = {"subtopics": subtopics, "language": language, "llm_calls": budget.spent}
     if errors:
         out["errors"] = errors
     return out
-
-
-def _coerce_list(raw: Any) -> list:
-    if raw is None:
-        return []
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, dict):
-        # common wrappers
-        for key in ("subtopics", "questions", "items", "nodes", "plan", "tree"):
-            v = raw.get(key)
-            if isinstance(v, list):
-                return v
-        # a single node object
-        if "question" in raw:
-            return [raw]
-        return []
-    if isinstance(raw, str):
-        try:
-            return _coerce_list(json.loads(raw))
-        except Exception:
-            return []
-    return []

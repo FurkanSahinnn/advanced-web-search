@@ -16,14 +16,16 @@ import json
 import re
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sse_starlette.sse import EventSourceResponse
 
 from .. import github
 from ..config import language_name
 from ..db import repositories
+from ..graph.nodes.common import text_limit
 from ..graph.repo import runner as repo_runner
+from ..llm.errors import LLMError
 from ..llm.provider import chat
 from ..models.schemas import (
     AskAnswerOut,
@@ -36,21 +38,15 @@ from ..models.schemas import (
     RepoSearchCreate,
     RepoSearchDetail,
     RepoSearchOut,
+    ResumeRequest,
 )
 from ..retrieval import vector_store
-from ..utils.text import detect_language, truncate
-
-try:
-    import orjson
-
-    def _dumps(obj) -> str:
-        return orjson.dumps(obj).decode("utf-8")
-except Exception:  # pragma: no cover
-    def _dumps(obj) -> str:
-        return json.dumps(obj, ensure_ascii=False, default=str)
+from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
+from ..utils.text import detect_language
+from .streaming import event_stream, resume_options
 
 _ASK_TOP_K = 6
-_ASK_CHUNK_CHARS = 900
+_ASK_CONTEXT_CHARS = 12_000
 _ASK_MAX_TOKENS = 800
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
@@ -166,33 +162,26 @@ def repo_collection_out(row: dict, with_items: bool = False) -> RepoCollectionOu
 
 @router.post("/repo/searches")
 async def create_repo_search(body: RepoSearchCreate) -> dict:
+    """Create a search and start it. The depth applies to this search only."""
     if body.mode == "search" and not (body.query or "").strip():
         raise HTTPException(status_code=422, detail="a query is required for smart search")
-    filters = dict(body.filters or {})
-    if body.depth:
-        # A per-search depth override is stored as a persisted setting so the
-        # runner's preset resolution picks it up (matches the research depth flow).
-        await asyncio.to_thread(repositories.set_setting, "repo_depth", str(body.depth))
     sid = await asyncio.to_thread(
         repositories.create_repo_search,
-        mode=body.mode, query=(body.query or None), filters=filters or None,
-        ui_language=body.ui_language,
+        mode=body.mode, query=(body.query or None), filters=dict(body.filters or {}) or None,
+        ui_language=body.ui_language, config={"depth": body.depth} if body.depth else None,
     )
+    repo_runner.start(sid)
     row = await asyncio.to_thread(repositories.get_repo_search, sid, False)
     return {"search": repo_search_out(row)}
 
 
-@router.get("/repo/trending")
-async def get_trending(
+@router.post("/repo/trending")
+async def start_trending(
     language: Optional[str] = Query(default=None),
     min_stars: Optional[int] = Query(default=None),
     ui_language: str = Query(default="tr"),
 ) -> dict:
-    """Convenience: create a fresh ``mode='trending'`` search for given filters.
-
-    Trending is a browse view with a manual refresh (no polling); each call mints
-    a new search the client then streams.
-    """
+    """Create and start a ``mode='trending'`` search, which the client then streams."""
     filters: dict[str, Any] = {}
     if language:
         filters["language"] = language
@@ -202,8 +191,18 @@ async def get_trending(
         repositories.create_repo_search,
         mode="trending", query=None, filters=filters or None, ui_language=ui_language,
     )
+    repo_runner.start(sid)
     row = await asyncio.to_thread(repositories.get_repo_search, sid, False)
     return {"search": repo_search_out(row)}
+
+
+@router.get("/repo/trending")
+async def latest_trending(language: Optional[str] = Query(default=None)) -> dict:
+    """The latest trending search (for ``language``), or null. Starts nothing."""
+    rows = await asyncio.to_thread(repositories.list_repo_searches, 500)
+    row = next((r for r in rows if r.get("mode") == "trending"
+                and (_parse_json(r.get("filters"), {}).get("language") or None) == (language or None)), None)
+    return {"search": repo_search_out(row) if row else None}
 
 
 @router.get("/repo/searches", response_model=list[RepoSearchOut])
@@ -221,15 +220,20 @@ async def get_repo_search(search_id: int) -> RepoSearchDetail:
 
 
 @router.get("/repo/searches/{search_id}/stream")
-async def stream_repo_search(search_id: int) -> EventSourceResponse:
-    async def gen():
-        try:
-            async for ev in repo_runner.run_repo_stream(search_id):
-                yield {"data": _dumps(ev)}
-        except asyncio.CancelledError:
-            return
+async def stream_repo_search(
+    request: Request, search_id: int, after: int = Query(default=0, ge=0)
+) -> EventSourceResponse:
+    """The search's events after ``after``, stored and live, until it ends."""
+    if not await asyncio.to_thread(repositories.get_repo_search, search_id, False):
+        raise HTTPException(status_code=404, detail="search not found")
+    return event_stream(request, lambda seq: repo_runner.follow(search_id, seq), after)
 
-    return EventSourceResponse(gen(), ping=15000)
+
+@router.post("/repo/searches/{search_id}/resume", response_model=RepoSearchOut)
+async def resume_repo_search(search_id: int, body: ResumeRequest | None = None) -> RepoSearchOut:
+    """Run a failed search again, optionally with another model backend."""
+    await repo_runner.resume(search_id, **resume_options(body))
+    return repo_search_out(await asyncio.to_thread(repositories.get_repo_search, search_id, False))
 
 
 @router.post("/repo/searches/{search_id}/cancel")
@@ -240,7 +244,7 @@ async def cancel_repo_search(search_id: int) -> dict:
 
 @router.delete("/repo/searches/{search_id}")
 async def delete_repo_search(search_id: int) -> dict:
-    await asyncio.to_thread(repositories.delete_repo_search, search_id)
+    await repo_runner.delete(search_id)
     return {"ok": True}
 
 
@@ -300,11 +304,18 @@ def _indexed_key(search_id: int) -> str:
 async def _ensure_indexed(search: dict, card: dict) -> Optional[int]:
     """Lazily create a run for the search + index the card's README as a source.
 
-    Returns the run_id to query, or None if there's no README to index.
+    Call it with the lock of the search held. Returns the run_id to query, or None if
+    there's no README to index.
     """
     search_id = int(search["id"])
-    run_id = search.get("run_id")
+    # Read again: a request that held the lock before may have created the run. The run
+    # is gone if its project was deleted, and what was indexed in it with it.
+    current = await asyncio.to_thread(repositories.get_repo_search, search_id)
+    run_id = (current or search).get("run_id")
+    if run_id and not await asyncio.to_thread(repositories.get_run, int(run_id)):
+        run_id = None
     if not run_id:
+        await asyncio.to_thread(repositories.delete_setting, _indexed_key(search_id))
         title = f"Repo Q&A: {search.get('query') or card.get('full_name')}"
         project_id = await asyncio.to_thread(
             repositories.create_project, title, card.get("full_name") or "repo", "auto"
@@ -387,39 +398,26 @@ async def ask_repo(search_id: int, body: RepoAskRequest) -> AskAnswerOut:
     lang = language_name(lang_code)
 
     try:
-        hits = await vector_store.hybrid_search(question, run_id, top_k=_ASK_TOP_K)
+        # The READMEs of all repos asked about in this search share one run.
+        rows = await asyncio.to_thread(repositories.get_sources, run_id)
+        own = [int(r["id"]) for r in rows if r.get("title") == f"{full_name} README"]
+        hits = await vector_store.hybrid_search(question, run_id, _ASK_TOP_K, own)
     except Exception:
         hits = []
 
-    order_sids: list[int] = []
-    chunks_by_sid: dict[int, list[str]] = {}
-    for h in hits or []:
-        sid = h.get("source_id")
-        if not isinstance(sid, int):
-            continue
-        if sid not in chunks_by_sid:
-            chunks_by_sid[sid] = []
-            order_sids.append(sid)
-        text = h.get("text") or ""
-        if text:
-            chunks_by_sid[sid].append(text)
-
+    context, order_sids = excerpts_by_source(
+        hits, {h["source_id"]: full_name for h in hits},
+        text_limit("repo_explainer", _ASK_CONTEXT_CHARS),
+    )
     if not order_sids:
         aid = await _persist("", [], False)
         return AskAnswerOut(id=aid, question=question, answer="", references=[], grounded=False)
 
-    n_of_source = {sid: i + 1 for i, sid in enumerate(order_sids)}
-    blocks = [
-        f"[{n_of_source[sid]}] {card.get('full_name')}\n"
-        f"{truncate(' '.join(chunks_by_sid[sid]), _ASK_CHUNK_CHARS)}"
-        for sid in order_sids
-    ]
-    context = "\n\n".join(blocks)
     system = (
         "You answer a question about a GitHub repository using ONLY the provided "
         "README excerpts. Cite factual sentences with an inline [n] marker matching "
         "the excerpts. If the excerpts don't contain the answer, say so — NEVER use "
-        "outside knowledge."
+        "outside knowledge. " + UNTRUSTED_RULE
     )
     user = (
         f"QUESTION:\n{question}\n\nREADME EXCERPTS:\n{context}\n\n"
@@ -432,6 +430,9 @@ async def ask_repo(search_id: int, body: RepoAskRequest) -> AskAnswerOut:
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             max_tokens=_ASK_MAX_TOKENS,
         )
+    except LLMError as exc:
+        # "The sources do not answer this" would be the wrong thing to report.
+        raise HTTPException(status_code=502, detail=exc.message) from exc
     except Exception:
         answer = ""
     answer = (answer or "").strip()

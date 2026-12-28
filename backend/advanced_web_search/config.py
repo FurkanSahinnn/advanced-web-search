@@ -20,20 +20,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-try:
-    from dotenv import load_dotenv
+from . import paths
 
-    # Load .env into the PROCESS environment so os.getenv(...) (provider-key
-    # detection here + in the source connectors) AND litellm (which reads
-    # os.environ for ANTHROPIC_API_KEY etc.) actually see keys placed in .env.
-    # pydantic-settings only maps .env into Settings fields, NOT into os.environ.
-    load_dotenv()  # nearest .env (current working dir / parents)
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)  # repo-root .env
-except Exception:  # pragma: no cover - dotenv always present via pydantic-settings
-    pass
+# Before Settings and before any provider-key lookup reads os.environ.
+paths.load_env_files()
 
 # Agent roles that can each be assigned their own model.
 #   planner/moderator/synthesizer/verifier -> the research graph.
@@ -66,14 +59,15 @@ LOCAL_MODEL_TIERS: list[dict] = [
 ]
 
 # Cloud "cheap + great" defaults, chosen per provider when a key is present.
-# Strings are litellm model identifiers.
+# Strings are litellm model identifiers. Providers retire models: check the
+# `deprecation_date` in litellm's model map before changing one.
 CLOUD_DEFAULTS: dict[str, str] = {
-    "anthropic": "anthropic/claude-haiku-4-5",
-    "openai": "openai/gpt-4o-mini",
-    "gemini": "gemini/gemini-2.5-flash",
-    "groq": "groq/llama-3.3-70b-versatile",
-    "deepseek": "deepseek/deepseek-chat",
-    "openrouter": "openrouter/anthropic/claude-haiku-4.5",
+    "anthropic": "anthropic/claude-haiku-5-5",
+    "openai": "openai/gpt-6-luna",
+    "gemini": "gemini/gemini-3.8-flash",
+    "groq": "groq/openai/gpt-oss-120b",
+    "deepseek": "deepseek/deepseek-flash",
+    "openrouter": "openrouter/anthropic/claude-haiku-5.5",
 }
 
 # Stronger sibling per provider, used by llm.provider.escalate() to re-verify a
@@ -81,12 +75,12 @@ CLOUD_DEFAULTS: dict[str, str] = {
 # LMs Need Strong Verifiers", 2404.17140). A provider whose default is already
 # its strongest cheap option maps to itself (escalation is then a no-op).
 CLOUD_STRONG: dict[str, str] = {
-    "anthropic": "anthropic/claude-sonnet-4-5",
-    "openai": "openai/gpt-4o",
-    "gemini": "gemini/gemini-2.5-pro",
-    "groq": "groq/llama-3.3-70b-versatile",
-    "deepseek": "deepseek/deepseek-reasoner",
-    "openrouter": "openrouter/anthropic/claude-sonnet-4.5",
+    "anthropic": "anthropic/claude-sonnet-5-6",
+    "openai": "openai/gpt-6.2-sol",
+    "gemini": "gemini/gemini-pro-latest",
+    "groq": "groq/openai/gpt-oss-120b",
+    "deepseek": "deepseek/deepseek-v4-pro",
+    "openrouter": "openrouter/anthropic/claude-sonnet-5.5",
 }
 
 # Default multi-signal source-ranking weights (must sum to ~1.0).
@@ -107,18 +101,16 @@ DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
 #   recursion_depth      -> how many levels the gap loop may add sub-questions
 # ---------------------------------------------------------------------------
 # NOTE on report_max_tokens: this caps the synthesizer's streamed report length.
-# 8000 is chosen to stay within the *output* limit of EVERY default cloud
-# provider so a long report is never rejected with a 400 — DeepSeek's 8192 is
-# the lowest cap among them (Claude Haiku 4.5 allows far more). The old
-# hard-coded 4000 truncated long reports mid-section.
-# Two deeper-quality knobs ride along on the preset (the project's "one user
+# 8000 stays within the output limit of common 8K-output models, so a long
+# report is not rejected with a 400. Reasoning models also spend this budget on
+# thinking; llm.provider adds headroom for that on top. The old hard-coded 4000
+# truncated long reports mid-section.
+# Quality and cost knobs that ride along on the preset (the project's "one user
 # choice drives everything" convention):
-#   self_refine  -> run a reflect-then-revise (Self-Refine) critic pass over the
-#                   synthesized report before claim extraction. Off for the fast
-#                   presets (extra LLM calls); on for deep/exhaustive.
-#   entail_votes -> how many independent samples the verifier draws per
-#                   (claim, passage) entailment judgement, taking the majority
-#                   verdict (self-consistency). 1 = today's single-sample path.
+#   evidence_chars -> how much source text the report prompt may carry. Models with
+#                   a small context get less, see graph/nodes/common.text_limit().
+#   self_refine  -> critique the draft against the evidence, then revise it once.
+#                   Off for the fast presets (two extra LLM calls per language).
 #   crag         -> Corrective-RAG sufficiency gate in the gap node: grade each
 #                   sub-question by the ranker's ABSOLUTE rerank confidence
 #                   (Correct/Ambiguous/Incorrect) instead of a raw kept-source
@@ -130,50 +122,57 @@ DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
 #                   retrieved: a one-shot (round 1) pass that proposes new angles
 #                   the sources reveal but the planner missed (additive, deduped,
 #                   capped). Biased additive to avoid oscillation. Deep+ only.
-#   contextual_retrieval -> Anthropic-style Contextual Retrieval at ingest: prepend
-#                   a 1-sentence situating blurb (one batched local-LLM call per
-#                   source group, metadata fallback) to each chunk BEFORE embedding
-#                   + FTS indexing, so a chunk that lost its document context still
-#                   matches. Raw chunk is kept separately for display. Deep+ only.
-#   verifier_escalation -> when an entailment verdict comes back CONTESTED
-#                   (unsupported/partial), re-check that claim ONCE with a stronger
-#                   model (next Ollama tier, RAM-clamped, or the provider's strong
-#                   cloud sibling) and adopt the verdict only if MORE supportive —
-#                   rescuing small-model false negatives. Deep+ only.
+#   max_citations -> how many claim/source pairs the verifier checks. They are
+#                   judged in batches, so this drives the number of verifier calls.
+#   second_look  -> judge the claims that no source backed once more, in ONE batch
+#                   and with more of the source text.
+#   verifier_escalation -> use a stronger model for that second look when there is
+#                   one (next Ollama tier, RAM-clamped, or the provider's strong
+#                   cloud sibling). Deep+ only.
+#   max_llm_calls -> backstop for the whole run, about twice what a clean pass
+#                   needs. When it is reached, optional calls are skipped and the
+#                   user is told; the report itself is always written.
 DEPTH_PRESETS: dict[str, dict] = {
     "quick": {
         "max_subtopics": 4, "results_per_source": 6, "max_sources_per_subtopic": 12,
         "max_research_rounds": 1, "snowball": False, "snowball_top_k": 0,
         "bilingual": False, "recursion_depth": 1, "report_max_tokens": 4000,
-        "self_refine": False, "entail_votes": 1, "query_variants": 1, "crag": False,
-        "outline_revision": False, "contextual_retrieval": False,
-        "verifier_escalation": False,
+        "evidence_chars": 24_000, "self_refine": False, "query_variants": 1,
+        "crag": False, "outline_revision": False, "max_citations": 20,
+        "second_look": False, "verifier_escalation": False, "max_llm_calls": 14,
     },
     "standard": {
         "max_subtopics": 8, "results_per_source": 8, "max_sources_per_subtopic": 20,
         "max_research_rounds": 2, "snowball": False, "snowball_top_k": 0,
         "bilingual": True, "recursion_depth": 1, "report_max_tokens": 6000,
-        "self_refine": False, "entail_votes": 1, "query_variants": 3, "crag": True,
-        "outline_revision": False, "contextual_retrieval": False,
-        "verifier_escalation": False,
+        "evidence_chars": 40_000, "self_refine": False, "query_variants": 3,
+        "crag": True, "outline_revision": False, "max_citations": 30,
+        "second_look": True, "verifier_escalation": False, "max_llm_calls": 24,
     },
     "deep": {
         "max_subtopics": 12, "results_per_source": 10, "max_sources_per_subtopic": 30,
         "max_research_rounds": 3, "snowball": True, "snowball_top_k": 8,
         "bilingual": True, "recursion_depth": 2, "report_max_tokens": 8000,
-        "self_refine": True, "entail_votes": 3, "query_variants": 3, "crag": True,
-        "outline_revision": True, "contextual_retrieval": True,
-        "verifier_escalation": True,
+        "evidence_chars": 70_000, "self_refine": True, "query_variants": 3,
+        "crag": True, "outline_revision": True, "max_citations": 40,
+        "second_look": True, "verifier_escalation": True, "max_llm_calls": 36,
     },
     "exhaustive": {
         "max_subtopics": 18, "results_per_source": 12, "max_sources_per_subtopic": 45,
         "max_research_rounds": 4, "snowball": True, "snowball_top_k": 15,
         "bilingual": True, "recursion_depth": 2, "report_max_tokens": 8000,
-        "self_refine": True, "entail_votes": 3, "query_variants": 3, "crag": True,
-        "outline_revision": True, "contextual_retrieval": True,
-        "verifier_escalation": True,
+        "evidence_chars": 100_000, "self_refine": True, "query_variants": 3,
+        "crag": True, "outline_revision": True, "max_citations": 60,
+        "second_look": True, "verifier_escalation": True, "max_llm_calls": 46,
     },
 }
+# Ollama loads a model with a 4k context unless told otherwise and then silently
+# drops the start of a longer prompt, i.e. the evidence. The limits below are
+# characters of quoted text per prompt and leave room for the answer.
+LOCAL_CONTEXT_TOKENS = 12_288
+LOCAL_TEXT_CHARS = 12_000
+# A self-hosted endpoint does not tell its context size.
+CUSTOM_TEXT_CHARS = 24_000
 DEFAULT_DEPTH = "quick"
 
 
@@ -287,8 +286,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="AWSEARCH_",
-        env_file=".env",
-        env_file_encoding="utf-8",
+        # `.env` files are already in os.environ, see paths.load_env_files().
         extra="ignore",
     )
 
@@ -298,7 +296,7 @@ class Settings(BaseSettings):
     log_level: str = "info"
 
     # --- storage ---
-    data_dir: Path = Field(default=Path("./data"))
+    data_dir: Path = Field(default_factory=paths.default_data_dir)
 
     # --- local inference ---
     use_local_llm: bool = True  # when False: never probe/fall back to Ollama (cloud-only)
@@ -326,8 +324,11 @@ class Settings(BaseSettings):
     max_subtopics: int = 12
     results_per_source: int = 8
     max_sources_per_subtopic: int = 25
-    verifier_max_iterations: int = 2
+    verifier_max_iterations: int = 1  # rewrites after verification; 0 turns them off, 1 is the most
     require_approval: bool = True  # HITL gate before expensive retrieval
+
+    # Runs working at the same time; more are queued. Per kind (research, repo search).
+    max_concurrent_runs: int = Field(default=2, ge=1)
 
     # --- comprehensiveness / deep-search ---
     depth: str = DEFAULT_DEPTH            # quick | standard | deep | exhaustive
@@ -349,19 +350,23 @@ class Settings(BaseSettings):
     contact_email: str | None = None
     searxng_url: str | None = None
 
+    @field_validator("data_dir", mode="before")
+    @classmethod
+    def _blank_data_dir_is_unset(cls, value):
+        # `AWSEARCH_DATA_DIR=` would otherwise mean the current directory.
+        return value or paths.default_data_dir()
+
     # ----- derived paths -----
     @property
     def data_path(self) -> Path:
         p = self.data_dir.expanduser().resolve()
-        p.mkdir(parents=True, exist_ok=True)
+        # Research and encrypted keys: a folder we create is not for other users.
+        p.mkdir(mode=0o700, parents=True, exist_ok=True)
         return p
 
     @property
     def db_path(self) -> Path:
-        # Filename intentionally kept as the legacy "lumina.db" so existing
-        # local databases survive the project rename without an explicit
-        # migration. It is an internal data file, never shown in the UI.
-        return self.data_path / "lumina.db"
+        return self.data_path / paths.DB_FILENAME
 
     @property
     def model_cache_path(self) -> Path:

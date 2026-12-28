@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_text
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider, extract_arxiv_id
+from .base import SourceCandidate, SourceProvider, bare_doi, extract_arxiv_id
+from .scope import Scope
+
+
+def _unwrap(text: Optional[str]) -> str:
+    """arXiv breaks titles and abstracts into lines of a fixed width."""
+    return " ".join((text or "").split())
 
 
 class ArxivProvider(SourceProvider):
@@ -23,7 +28,7 @@ class ArxivProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         from urllib.parse import urlencode
@@ -34,6 +39,11 @@ class ArxivProvider(SourceProvider):
             "max_results": limit,
             "sortBy": "relevance",
         }
+        if scope and scope.dated:
+            first, last = scope.period("")
+            # In brackets, so that the period applies to every word and not only to the last.
+            params["search_query"] = (
+                f"(all:{query}) AND submittedDate:[{first}0000 TO {last}2359]")
         url = "http://export.arxiv.org/api/query?" + urlencode(params)
         try:
             text = await fetch_text(url)
@@ -85,13 +95,17 @@ class ArxivProvider(SourceProvider):
             return None
 
         cand = SourceCandidate(
-            title=clean_text(entry.get("title")) or url,
+            title=_unwrap(entry.get("title")) or url,
             url=url,
             provider=self.name,
             kind="preprint",
             authors=authors,
             published_date=published_date,
-            abstract=clean_text(entry.get("summary")) or None,
+            # Set once the paper has appeared in a journal. The DOI is then also what
+            # other providers report, so the two records merge.
+            venue=_unwrap(entry.get("arxiv_journal_ref")) or None,
+            doi=bare_doi(entry.get("arxiv_doi")),
+            abstract=_unwrap(entry.get("summary")) or None,
             pdf_url=pdf_url,
             arxiv_id=arxiv_id,
             is_oa=True,

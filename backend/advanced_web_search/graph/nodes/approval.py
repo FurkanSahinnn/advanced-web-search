@@ -18,6 +18,7 @@ from langgraph.types import interrupt
 
 from ...db import repositories
 from ..events import emit
+from .common import traced
 
 
 def _build_tree(flat: list[dict]) -> list[dict]:
@@ -37,6 +38,7 @@ def _build_tree(flat: list[dict]) -> list[dict]:
     return roots
 
 
+@traced("approval")
 async def approval(state: dict) -> dict:
     run_id = state["run_id"]
     project_id = state["project_id"]

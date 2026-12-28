@@ -1,8 +1,33 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useLang } from "../lib/i18n";
+import { useTheme } from "../lib/theme";
+
+/** The page's own colours in the names mermaid gives them. */
+function themeVariables() {
+  const css = getComputedStyle(document.documentElement);
+  const color = (name: string) =>
+    css.getPropertyValue(`--color-${name}`).trim();
+  return {
+    background: color("surface"),
+    primaryColor: color("elevated"),
+    primaryBorderColor: color("border-strong"),
+    primaryTextColor: color("fg"),
+    secondaryColor: color("accent-soft"),
+    tertiaryColor: color("surface-2"),
+    lineColor: color("faint"),
+    textColor: color("fg"),
+    clusterBkg: color("surface-2"),
+    clusterBorder: color("border"),
+    edgeLabelBackground: color("surface"),
+    fontSize: "14px",
+  };
+}
 
 type Props = {
   /** Mermaid diagram source. */
   chart: string;
+  /** What the diagram shows, for those who do not see it. */
+  label: string;
   /** Optional stable id prefix (defaults to a generated one). */
   id?: string;
 };
@@ -15,11 +40,13 @@ type Props = {
  * On render failure we degrade gracefully and show the raw chart source in a
  * <pre> so the page never breaks.
  */
-export function MermaidDiagram({ chart, id }: Props) {
+export function MermaidDiagram({ chart, id, label }: Props) {
   const reactId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const renderId = `mermaid-${id ?? reactId}`;
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useLang();
+  const theme = useTheme();
 
   useEffect(() => {
     let cancelled = false;
@@ -30,40 +57,19 @@ export function MermaidDiagram({ chart, id }: Props) {
 
         mermaid.initialize({
           startOnLoad: false,
-          theme: "dark",
-          securityLevel: "loose",
-          fontFamily:
-            'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-          themeVariables: {
-            // Tuned to the Advanced Web Search dark theme (indigo #5B4BE6 accent).
-            background: "#111316",
-            primaryColor: "#15181c",
-            primaryBorderColor: "#5B4BE6",
-            primaryTextColor: "#e8ecf1",
-            secondaryColor: "#1e1b4b",
-            secondaryBorderColor: "#262b32",
-            secondaryTextColor: "#e8ecf1",
-            tertiaryColor: "#1a1e24",
-            tertiaryBorderColor: "#353c45",
-            tertiaryTextColor: "#e8ecf1",
-            lineColor: "#353c45",
-            textColor: "#e8ecf1",
-            mainBkg: "#15181c",
-            nodeBorder: "#5B4BE6",
-            clusterBkg: "#0e1013",
-            clusterBorder: "#262b32",
-            titleColor: "#e8ecf1",
-            edgeLabelBackground: "#111316",
-            fontSize: "13px",
-          },
+          theme: "base",
+          // Charts can come from LLM output: no raw HTML, no click handlers.
+          securityLevel: "strict",
+          fontFamily: "inherit",
+          themeVariables: themeVariables(),
           flowchart: {
             curve: "basis",
             htmlLabels: true,
             // Cap each SVG at its own natural width so it never upscales.
             useMaxWidth: true,
-            padding: 8,
-            nodeSpacing: 26,
-            rankSpacing: 36,
+            padding: 10,
+            nodeSpacing: 30,
+            rankSpacing: 40,
           },
         });
 
@@ -106,13 +112,14 @@ export function MermaidDiagram({ chart, id }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [chart, renderId]);
+    // Mermaid bakes the colours into the SVG.
+  }, [chart, renderId, theme]);
 
   if (error) {
     return (
       <div className="overflow-x-auto rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
-        <p className="mb-2 text-[11px] text-[var(--color-danger)]">
-          Diagram render failed: {error}
+        <p className="mb-2 text-xs text-[var(--color-danger)]">
+          {t("diagram.failed")} {error}
         </p>
         <pre className="whitespace-pre text-[11px] leading-snug text-[var(--color-muted)]">
           {chart}
@@ -122,7 +129,11 @@ export function MermaidDiagram({ chart, id }: Props) {
   }
 
   return (
-    <div className="overflow-x-auto rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
+    <div
+      role="img"
+      aria-label={label}
+      className="overflow-x-auto rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+    >
       <div ref={containerRef} className="flex justify-center" />
     </div>
   );

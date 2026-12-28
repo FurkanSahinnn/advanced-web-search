@@ -8,14 +8,15 @@ enrichment. Defensive throughout: any failure returns [].
 from __future__ import annotations
 
 import os
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
-from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from ..utils.text import clean_text, truncate
+from .base import SourceCandidate, SourceProvider, extract_arxiv_id, iso_date, plain_text
+from .scope import Scope
 
 _SEARCH_URL = "https://api.core.ac.uk/v3/search/works"
+_FULLTEXT_CHARS = 8000
 
 
 class CoreProvider(SourceProvider):
@@ -31,7 +32,7 @@ class CoreProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         api_key = os.getenv("CORE_API_KEY")
@@ -72,7 +73,7 @@ class CoreProvider(SourceProvider):
         authors = [a for a in authors if a]
 
         year = r.get("yearPublished")
-        published_date = str(year) if year else None
+        published_date = iso_date(r.get("publishedDate")) or (str(year) if year else None)
 
         doi = r.get("doi") or None
         if doi:
@@ -91,12 +92,19 @@ class CoreProvider(SourceProvider):
                     pdf_url = u
                     break
 
-        venue = clean_text(r.get("publisher")) or None
+        journals = [j.get("title") for j in r.get("journals") or [] if isinstance(j, dict)]
+        venue = clean_text(next((j for j in journals if j), None) or r.get("publisher")) or None
+        arxiv_id = extract_arxiv_id(str(r.get("arxivId") or ""))
+        display = next(
+            (link.get("url") for link in r.get("links") or []
+             if isinstance(link, dict) and link.get("type") == "display"), None,
+        )
+        full_text = clean_text(r.get("fullText"))
 
         url = (
             (f"https://doi.org/{doi}" if doi else None)
+            or display
             or pdf_url
-            or r.get("downloadUrl")
             or ""
         )
         title = title or url
@@ -111,10 +119,13 @@ class CoreProvider(SourceProvider):
             authors=authors,
             venue=venue,
             published_date=published_date,
-            abstract=clean_text(r.get("abstract")) or None,
+            abstract=plain_text(r.get("abstract")),
+            full_text=truncate(full_text, _FULLTEXT_CHARS) if len(full_text) > 200 else None,
             pdf_url=pdf_url,
             doi=doi,
+            arxiv_id=arxiv_id,
+            cited_by_count=r.get("citationCount"),
             is_oa=True,
-            raw=dict(r),
+            raw={k: v for k, v in r.items() if k != "fullText"},
         )
         return cand.normalize()

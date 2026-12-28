@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider, extract_doi
+from .base import SourceCandidate, SourceProvider, extract_doi, plain_text
+from .scope import Scope
 
 
 class DoajProvider(SourceProvider):
@@ -23,7 +23,7 @@ class DoajProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         from urllib.parse import quote
@@ -57,6 +57,9 @@ class DoajProvider(SourceProvider):
 
         year = bib.get("year")
         published_date = str(year) if year else None
+        month = str(bib.get("month") or "")
+        if published_date and month.isdigit() and 1 <= int(month) <= 12:
+            published_date = f"{published_date}-{int(month):02d}"
 
         doi = None
         for ident in bib.get("identifier") or []:
@@ -81,7 +84,7 @@ class DoajProvider(SourceProvider):
 
         venue = clean_text((bib.get("journal") or {}).get("title")) or None
 
-        title = clean_text(bib.get("title")) or url
+        title = plain_text(bib.get("title")) or url
         if not url:
             return None
 
@@ -93,7 +96,7 @@ class DoajProvider(SourceProvider):
             authors=authors,
             venue=venue,
             published_date=published_date,
-            abstract=clean_text(bib.get("abstract")) or None,
+            abstract=plain_text(bib.get("abstract")),
             pdf_url=pdf_url,
             doi=doi,
             is_oa=True,

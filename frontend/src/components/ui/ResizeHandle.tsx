@@ -114,8 +114,11 @@ export function ResizeHandle({
   );
 
   return (
+    // A focusable separator is a widget (WAI-ARIA "window splitter").
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       role="separator"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={0}
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       aria-label={ariaLabel}
@@ -126,10 +129,10 @@ export function ResizeHandle({
       onDoubleClick={onReset}
       onKeyDown={onKeyDown}
       className={cn(
-        "group relative z-10 shrink-0 touch-none bg-[var(--color-border)] transition-colors hover:bg-[var(--color-accent)] focus-visible:bg-[var(--color-accent)]",
+        "group relative z-10 shrink-0 touch-none bg-[var(--color-border)] transition-colors hover:bg-[var(--color-accent-text)] focus-visible:bg-[var(--color-accent-text)]",
         axis === "x"
-          ? "w-1 cursor-col-resize self-stretch"
-          : "h-1 cursor-row-resize w-full",
+          ? "w-px cursor-col-resize self-stretch"
+          : "h-px cursor-row-resize w-full",
         className,
       )}
       title={ariaLabel}

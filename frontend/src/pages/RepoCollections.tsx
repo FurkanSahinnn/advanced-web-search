@@ -1,164 +1,247 @@
-import { useEffect, useState } from "react";
-import { Download, ExternalLink, FolderGit2, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ChevronDown, Download, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { api, repoCollectionExportUrl } from "../lib/api";
+import { errorText } from "../lib/errors";
 import type { RepoCollectionOut } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { deleteWithUndo, usePendingDeletes } from "../lib/undoableDelete";
+import { cn } from "../lib/cn";
+import { HISTORY_LIST } from "../components/HistoryRow";
+import { RepoHeader } from "../components/RepoHeader";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { EmptyNote, LoadError } from "../components/ui/loadState";
+import { PageSpinner } from "../components/ui/spinner";
+import { toast } from "../components/ui/toast";
+
+const ICON =
+  "tap inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--color-muted)] hover:bg-[var(--color-elevated)]";
 
 export function RepoCollections() {
   const { t } = useLang();
-  const [collections, setCollections] = useState<RepoCollectionOut[]>([]);
+  const [collections, setCollections] = useState<RepoCollectionOut[] | null>(
+    null,
+  );
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [openId, setOpenId] = useState<number | null>(null);
-  const [open, setOpen] = useState<RepoCollectionOut | null>(null);
   const [newName, setNewName] = useState("");
+  const deleted = usePendingDeletes();
 
-  const load = () =>
-    api
-      .listRepoCollections()
-      .then(setCollections)
-      .catch(() => setCollections([]));
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  useEffect(() => {
-    if (openId == null) {
-      setOpen(null);
-      return;
+  const load = useCallback(async () => {
+    try {
+      setCollections(await api.listRepoCollections());
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
-    api
-      .getRepoCollection(openId)
-      .then(setOpen)
-      .catch(() => setOpen(null));
-  }, [openId]);
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  const create = async () => {
-    if (!newName.trim()) return;
-    await api.createRepoCollection(newName.trim()).catch(() => {});
-    setNewName("");
-    load();
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name) return;
+    try {
+      await api.createRepoCollection(name);
+      setNewName("");
+      await load();
+    } catch (err) {
+      toast({
+        tone: "danger",
+        text: t("repo.createFailed"),
+        detail: errorText(err, t),
+      });
+    }
   };
 
-  const removeCollection = async (id: number) => {
-    await api.deleteRepoCollection(id).catch(() => {});
-    if (openId === id) setOpenId(null);
-    load();
-  };
-
-  const removeItem = async (collectionId: number, itemId: number) => {
-    await api.deleteRepoCollectionItem(collectionId, itemId).catch(() => {});
-    if (openId === collectionId)
-      api.getRepoCollection(collectionId).then(setOpen).catch(() => {});
-    load();
-  };
-
+  const rows = (collections ?? []).filter(
+    (c) => !deleted.has(`collection-${c.id}`),
+  );
   return (
-    <div className="mx-auto max-w-[900px] px-4 py-8">
-      <div className="mb-6 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
-          <FolderGit2 size={22} />
-        </div>
-        <h1 className="text-xl font-bold tracking-tight text-[var(--color-fg)]">
-          {t("repo.collections")}
-        </h1>
-      </div>
+    <div className="mx-auto max-w-3xl px-4 py-7 sm:py-10">
+      <RepoHeader
+        title={t("repo.collections")}
+        description={t("repo.collectionsHint")}
+      />
 
-      <div className="mb-6 flex items-center gap-2">
+      <form onSubmit={create} className="mb-6 flex items-center gap-2">
         <Input
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && create()}
           placeholder={t("repo.collectionName")}
-          className="max-w-xs"
+          aria-label={t("repo.collectionName")}
+          className="min-w-0 sm:max-w-xs"
         />
-        <Button onClick={create}>
-          <Plus size={16} />
+        <Button
+          type="submit"
+          disabled={!newName.trim()}
+          className="shrink-0"
+        >
+          <Plus size={16} aria-hidden />
           {t("repo.newCollection")}
         </Button>
-      </div>
+      </form>
 
-      {collections.length === 0 ? (
-        <p className="text-sm text-[var(--color-faint)]">
-          {t("repo.noCollections")}
+      {loadError ? (
+        <LoadError
+          title={t("repo.collectionsFailed")}
+          error={loadError}
+          onRetry={load}
+        />
+      ) : collections === null ? (
+        <PageSpinner className="py-8!" />
+      ) : rows.length === 0 ? (
+        <EmptyNote>{t("repo.noCollections")}</EmptyNote>
+      ) : (
+        <ul className={HISTORY_LIST}>
+          {rows.map((c) => {
+            const open = openId === c.id;
+            return (
+              <li key={c.id}>
+                <div className="flex items-center gap-1 pr-2">
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpenId(open ? null : c.id)}
+                    className="flex min-h-12 min-w-0 flex-1 items-center gap-2 px-3 text-left text-sm font-medium focus-visible:-outline-offset-2"
+                  >
+                    <ChevronDown
+                      size={14}
+                      aria-hidden
+                      className={cn(
+                        "shrink-0 text-[var(--color-muted)] transition-transform",
+                        !open && "-rotate-90",
+                      )}
+                    />
+                    <span className="min-w-0 break-words">{c.name}</span>
+                    <span className="text-xs font-normal text-[var(--color-muted)]">
+                      {t(c.item_count === 1 ? "repo.count" : "repo.counts", {
+                        n: c.item_count,
+                      })}
+                    </span>
+                  </button>
+                  {c.item_count > 0 && (
+                    <a
+                      href={repoCollectionExportUrl(c.id, "markdown")}
+                      download
+                      aria-label={`${t("repo.exportMd")}: ${c.name}`}
+                      title={t("repo.exportMd")}
+                      className={cn(ICON, "hover:text-[var(--color-fg)]")}
+                    >
+                      <Download size={15} aria-hidden />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`${t("common.delete")}: ${c.name}`}
+                    onClick={() =>
+                      deleteWithUndo({
+                        key: `collection-${c.id}`,
+                        message: t("repo.collectionDeleted"),
+                        run: () => api.deleteRepoCollection(c.id),
+                        onDone: load,
+                        t,
+                      })
+                    }
+                    className={cn(ICON, "hover:text-[var(--color-danger)]")}
+                  >
+                    <Trash2 size={15} aria-hidden />
+                  </button>
+                </div>
+                {open && <Items collectionId={c.id} onChanged={load} />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Items({
+  collectionId,
+  onChanged,
+}: {
+  collectionId: number;
+  onChanged: () => Promise<void>;
+}) {
+  const { t } = useLang();
+  const [items, setItems] = useState<RepoCollectionOut["items"] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const deleted = usePendingDeletes();
+
+  const load = useCallback(async () => {
+    try {
+      setItems((await api.getRepoCollection(collectionId)).items);
+      setError(null);
+    } catch (e) {
+      setError(e);
+    }
+  }, [collectionId]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const rows = (items ?? []).filter(
+    (it) => !deleted.has(`collection-item-${it.id}`),
+  );
+  return (
+    <div className="border-t border-[var(--color-border)] bg-[var(--color-bg)] py-1.5 pl-9 pr-2">
+      {error ? (
+        <LoadError
+          title={t("repo.collectionsFailed")}
+          error={error}
+          onRetry={load}
+        />
+      ) : items === null ? (
+        <PageSpinner className="py-3!" />
+      ) : rows.length === 0 ? (
+        <p className="py-2 text-xs text-[var(--color-muted)]">
+          {t("repo.emptyCollection")}
         </p>
       ) : (
-        <div className="space-y-2">
-          {collections.map((c) => (
-            <div
-              key={c.id}
-              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
-            >
-              <div className="flex items-center gap-2 px-3 py-2">
-                <button
-                  onClick={() => setOpenId(openId === c.id ? null : c.id)}
-                  className="flex-1 text-left text-sm font-medium text-[var(--color-fg)]"
-                >
-                  {c.name}
-                  <span className="ml-2 text-xs text-[var(--color-faint)]">
-                    {c.item_count}
-                  </span>
-                </button>
-                {c.item_count > 0 && (
-                  <a
-                    href={repoCollectionExportUrl(c.id, "markdown")}
-                    download
-                    title={t("repo.exportMd")}
-                    className="text-[var(--color-faint)] hover:text-[var(--color-accent)]"
-                  >
-                    <Download size={15} />
-                  </a>
-                )}
-                <button
-                  onClick={() => removeCollection(c.id)}
-                  className="text-[var(--color-faint)] hover:text-[var(--color-danger)]"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-              {openId === c.id && open && (
-                <div className="border-t border-[var(--color-border)] px-3 py-2">
-                  {open.items.length === 0 ? (
-                    <p className="py-1 text-xs text-[var(--color-faint)]">
-                      {t("repo.emptyCollection")}
-                    </p>
-                  ) : (
-                    <ul className="space-y-1">
-                      {open.items.map((it) => (
-                        <li
-                          key={it.id}
-                          className="flex items-center gap-2 text-sm"
-                        >
-                          <a
-                            href={it.url ?? `https://github.com/${it.full_name}`}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            className="flex-1 truncate text-[var(--color-fg)] hover:text-[var(--color-accent)]"
-                          >
-                            {it.full_name}
-                            <ExternalLink size={11} className="mb-0.5 ml-1 inline" />
-                          </a>
-                          {it.note && (
-                            <span className="text-xs text-[var(--color-faint)]">
-                              {it.note}
-                            </span>
-                          )}
-                          <button
-                            onClick={() => removeItem(c.id, it.id)}
-                            className="text-[var(--color-faint)] hover:text-[var(--color-danger)]"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+        <ul>
+          {rows.map((it) => (
+            <li key={it.id} className="flex items-center gap-2 text-sm">
+              <a
+                href={it.url ?? `https://github.com/${it.full_name}`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="tap flex min-w-0 flex-1 items-center gap-1.5 py-1 underline-offset-2 hover:underline"
+              >
+                <span className="truncate">{it.full_name}</span>
+                <ExternalLink
+                  size={12}
+                  className="shrink-0 text-[var(--color-muted)]"
+                  aria-hidden
+                />
+              </a>
+              {it.note && (
+                <span className="truncate text-xs text-[var(--color-muted)]">
+                  {it.note}
+                </span>
               )}
-            </div>
+              <button
+                type="button"
+                aria-label={`${t("repo.removeItem")}: ${it.full_name}`}
+                onClick={() =>
+                  deleteWithUndo({
+                    key: `collection-item-${it.id}`,
+                    message: t("repo.itemRemoved"),
+                    run: () => api.deleteRepoCollectionItem(collectionId, it.id),
+                    onDone: () => Promise.all([load(), onChanged()]),
+                    t,
+                  })
+                }
+                className={cn(ICON, "hover:text-[var(--color-danger)]")}
+              >
+                <Trash2 size={14} aria-hidden />
+              </button>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   );

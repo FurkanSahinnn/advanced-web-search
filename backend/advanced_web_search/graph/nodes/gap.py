@@ -13,7 +13,7 @@ worthwhile and, if so, what that round should do:
     ``snowball_seed_ids`` so the researcher can expand their citations.
 
 Continuation is hard-bounded by ``max_research_rounds`` so the loop always
-terminates. On ANY exception the node returns ``needs_more_research=False`` so
+terminates. On any exception except a blocking LLMError the node returns ``needs_more_research=False`` so
 the graph proceeds straight to synthesis.
 """
 
@@ -24,9 +24,14 @@ from typing import Any
 
 from ...config import depth_preset
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
-from ...utils.text import truncate
-from ..events import emit
+from ...retrieval.evidence import UNTRUSTED_RULE, quote_untrusted
+from ...sources.integrity import status_of
+from ...sources.scope import Scope
+from ...utils.text import clean_text, truncate
+from ..events import emit, warn_llm
+from .common import CallBudget, as_list, traced
 
 # Absolute ceiling on the total number of subtopics, so repeated rounds can
 # never let the decomposition grow without bound.
@@ -70,7 +75,7 @@ def _is_academic(src: dict) -> bool:
     if (src.get("kind") or "") == "academic":
         return True
     cid = src.get("canonical_id") or ""
-    return isinstance(cid, str) and (cid.startswith("doi:") or cid.startswith("arxiv:"))
+    return isinstance(cid, str) and (cid.startswith(("doi:", "arxiv:")))
 
 
 def _grade_coverage(
@@ -129,13 +134,15 @@ def _grade_coverage(
     return under, grades, all_sufficient
 
 
+@traced("gap_analyzer")
 async def gap_analyzer(state: dict) -> dict:
     run_id = state["run_id"]
     emit("node_started", run_id, node="gap_analyzer", message="Analyzing coverage gaps")
+    errors: list[str] = []
+    budget = CallBudget(state, "gap_analyzer")
 
     try:
         project_id = state["project_id"]
-        language = state.get("language", "auto")
         research_round = int(state.get("research_round", 0) or 0)
         max_rounds = int(state.get("max_research_rounds", 1) or 1)
         gap_min = int(state.get("gap_min_sources", 3) or 3)
@@ -152,9 +159,10 @@ async def gap_analyzer(state: dict) -> dict:
 
         # --- kept-source count per subtopic ---
         counts: dict[Any, int] = {}
-        for s in ranked:
-            sid = s.get("subtopic_id")
-            counts[sid] = counts.get(sid, 0) + 1
+        usable = [s for s in ranked if status_of(s.get("integrity")) != "retracted"]
+        for s in usable:
+            for sid in s.get("subtopic_ids") or [s.get("subtopic_id")]:
+                counts[sid] = counts.get(sid, 0) + 1
 
         leaves = _leaf_approved(subtopics)
         # CRAG sufficiency grade (rerank-confidence based) with a count-proxy
@@ -173,6 +181,10 @@ async def gap_analyzer(state: dict) -> dict:
             emit("log", run_id, node="gap_analyzer",
                  message=f"CRAG grades [{graded_str}]"
                          + (" — all sufficient" if all_sufficient else ""))
+
+        # --- A search the verifier asked for goes straight back to the report ---
+        if int(state.get("verifier_iteration", 0) or 0) > 0:
+            return {"needs_more_research": False}
 
         # --- HARD STOP: never exceed the configured round cap ---
         if research_round >= max_rounds:
@@ -197,14 +209,19 @@ async def gap_analyzer(state: dict) -> dict:
         new_subtopic_count = 0
         updated_subtopics: list[dict] = []
 
-        # --- 1) build follow-up sub-questions for the biggest gaps ---
-        if under_covered and len(subtopics) < _MAX_TOTAL_SUBTOPICS:
-            new_nodes = await _propose_followups(
-                state, under_covered, counts, language, grades
+        # --- 1) new sub-questions: follow-ups for the biggest gaps and, in round 1,
+        # angles the retrieved sources reveal but the planner missed (additive +
+        # deduped, so the outline grows toward the evidence without oscillating) ---
+        room = _MAX_TOTAL_SUBTOPICS - len(subtopics)
+        if room > 0 and (under_covered or (outline_pending and ranked)):
+            new_nodes = await _propose_subtopics(
+                state, under_covered, counts, grades,
+                ranked=ranked if outline_pending else [],
+                budget=budget, errors=errors,
             )
             if new_nodes:
                 persisted_new = await _persist_new_subtopics(
-                    project_id, subtopics, new_nodes
+                    project_id, subtopics, new_nodes[:room]
                 )
                 for st in persisted_new:
                     gap_subtopic_ids.append(int(st["id"]))
@@ -212,41 +229,17 @@ async def gap_analyzer(state: dict) -> dict:
                     new_subtopic_count += 1
                     emit("subtopic", run_id, node="gap_analyzer", subtopic=st)
 
-        # --- 1b) dynamic outline revision (content-driven, round 1 only) ---
-        # Add net-new angles the retrieved corpus reveals but the planner missed.
-        # One-shot (round 1) + additive + deduped, so the outline can grow toward
-        # the evidence without the gap loop oscillating across rounds.
-        total_now = len(subtopics) + len(updated_subtopics)
-        if outline_on and research_round == 1 and total_now < _MAX_TOTAL_SUBTOPICS:
-            existing_q = {_norm_q(str(s.get("question") or "")) for s in subtopics}
-            existing_q |= {_norm_q(str(s.get("question") or "")) for s in updated_subtopics}
-            revisions = await _propose_outline_revisions(
-                state, ranked, existing_q, language
-            )
-            if revisions:
-                persisted_rev = await _persist_new_subtopics(
-                    project_id, subtopics + updated_subtopics, revisions
-                )
-                for st in persisted_rev:
-                    gap_subtopic_ids.append(int(st["id"]))
-                    updated_subtopics.append(st)
-                    new_subtopic_count += 1
-                    emit("subtopic", run_id, node="gap_analyzer", subtopic=st)
-                if persisted_rev:
-                    emit("log", run_id, node="gap_analyzer",
-                         message=f"outline revision: +{len(persisted_rev)} new "
-                                 "angle(s) from retrieved content")
-
         # --- 2) one-shot citation snowballing (round 1 only) ---
         snowball_seed_ids: list[int] = []
         already_snowballed = bool(state.get("snowball_seed_ids"))
         if (
             snowball_on
+            and "academic" in Scope.of(state.get("scope")).kinds
             and snowball_top_k > 0
             and research_round == 1
             and not already_snowballed
         ):
-            academic_kept = [s for s in ranked if _is_academic(s)]
+            academic_kept = [s for s in usable if _is_academic(s)]
 
             def _score(s: dict) -> float:
                 try:
@@ -273,120 +266,33 @@ async def gap_analyzer(state: dict) -> dict:
 
         emit("log", run_id, node="gap_analyzer",
              message=(
-                 f"Round {research_round + 1}: {new_subtopic_count} yeni alt-soru "
-                 f"+ {len(snowball_seed_ids)} kaynak snowball "
+                 f"Round {research_round + 1}: {new_subtopic_count} new sub-question(s), "
+                 f"{len(snowball_seed_ids)} snowball seed(s) "
                  f"({len(under_covered)} under-covered)."
              ),
              new_subtopics=new_subtopic_count,
              snowball_seeds=len(snowball_seed_ids),
              needs_more_research=needs_more)
 
-        out: dict = {"needs_more_research": needs_more}
+        out: dict = {"needs_more_research": needs_more, "llm_calls": budget.spent}
         if gap_subtopic_ids:
             out["gap_subtopic_ids"] = gap_subtopic_ids
             # surface the new sub-questions to downstream nodes (researcher/ranker)
             out["subtopics"] = subtopics + updated_subtopics
         if snowball_seed_ids:
             out["snowball_seed_ids"] = snowball_seed_ids
+        if errors:
+            out["errors"] = errors
         return out
     except Exception as exc:  # defensive: any failure ends the loop cleanly
+        reraise_blocking(exc)
         try:
             emit("log", run_id, node="gap_analyzer",
                  message=f"gap_analyzer failed; finalizing: {exc}")
         except Exception:
             pass
-        return {"needs_more_research": False}
-
-
-async def _propose_followups(
-    state: dict,
-    under_covered: list[dict],
-    counts: dict[Any, int],
-    language: str,
-    grades: dict[Any, str] | None = None,
-) -> list[dict]:
-    """Ask the moderator model for 1-3 specific follow-up sub-questions."""
-    root_query = state.get("root_query", "")
-    grades = grades or {}
-    # show the model the weakest gaps (lowest kept-source count first)
-    gaps = sorted(under_covered, key=lambda s: counts.get(s.get("id"), 0))[:5]
-
-    def _grade_note(sid: Any) -> str:
-        g = grades.get(sid)
-        if g == "weak":
-            return ", retrieval=off-topic"
-        if g == "ambiguous":
-            return ", retrieval=weak"
-        return ""
-
-    gap_lines = "\n".join(
-        f"- (id={s.get('id')}, kept_sources={counts.get(s.get('id'), 0)}"
-        f"{_grade_note(s.get('id'))}) "
-        f"{truncate(str(s.get('question') or ''), 200)}"
-        for s in gaps
-    )
-    system = (
-        "You are the Moderator of a multi-agent deep-research system. Some "
-        "sub-questions are UNDER-COVERED (too few quality sources were found). "
-        "Propose more specific follow-up sub-questions that would close the "
-        "biggest evidence gaps."
-    )
-    user = (
-        f"ROOT QUESTION:\n{root_query}\n\n"
-        f"UNDER-COVERED SUB-QUESTIONS:\n{gap_lines}\n\n"
-        f"Propose between 1 and {_MAX_NEW_SUBTOPICS} NEW, narrower follow-up "
-        "sub-questions that target these gaps (more specific phrasings, missing "
-        "angles, or adjacent facets). Do NOT repeat the existing questions.\n\n"
-        "Return ONLY JSON of the form:\n"
-        '  {"queries":[{"question": str, "parent_id": int|null, '
-        '"perspective": str}]}\n'
-        f"- parent_id should reference one of the under-covered ids above when "
-        "the follow-up is a refinement of it, else null.\n"
-        f"- Reply in this LANGUAGE: {language}.\n"
-        "- JSON only, no prose, no code fences."
-    )
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-    try:
-        raw = await chat_json("moderator", messages)
-    except Exception:
-        return []
-    items = _coerce_followups(raw)
-    valid_parents = {s.get("id") for s in under_covered}
-    out: list[dict] = []
-    for it in items[:_MAX_NEW_SUBTOPICS]:
-        if not isinstance(it, dict):
-            continue
-        q = str(it.get("question") or "").strip()
-        if not q:
-            continue
-        parent_id = it.get("parent_id")
-        if parent_id not in valid_parents:
-            parent_id = None
-        out.append({
-            "question": truncate(q, 800),
-            "parent_id": parent_id,
-            "perspective": (str(it.get("perspective")).strip()
-                            if it.get("perspective") else "gap follow-up"),
-        })
-    return out
-
-
-def _coerce_followups(raw: Any) -> list:
-    if raw is None:
-        return []
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, dict):
-        for key in ("queries", "questions", "items", "subtopics", "followups"):
-            v = raw.get(key)
-            if isinstance(v, list):
-                return v
-        if "question" in raw:
-            return [raw]
-    return []
+        return {"needs_more_research": False, "errors": [f"gap_analyzer: {exc}"],
+                "llm_calls": budget.spent}
 
 
 def _norm_q(text: str) -> str:
@@ -394,81 +300,111 @@ def _norm_q(text: str) -> str:
     return "".join(ch for ch in (text or "").lower() if ch.isalnum())
 
 
-async def _propose_outline_revisions(
+async def _propose_subtopics(
     state: dict,
+    under_covered: list[dict],
+    counts: dict[Any, int],
+    grades: dict[Any, str],
+    *,
     ranked: list[dict],
-    existing_questions: set[str],
-    language: str,
+    budget: CallBudget,
+    errors: list[str],
 ) -> list[dict]:
-    """Dynamic outline revision: propose NET-NEW angles the SOURCES reveal.
+    """Ask the moderator model for new sub-questions, in one call.
 
-    Distinct from ``_propose_followups`` (which refines UNDER-covered existing
-    sub-questions): this reads a digest of what was actually retrieved and asks
-    whether the corpus surfaces an important facet the planner's outline misses.
-    Strictly additive and deduped against the current tree — redundancy/merge is
-    only advised in the log, never destructively dropped, so the loop can't
-    oscillate. Returns up to ``_MAX_OUTLINE_ADD`` new subtopic specs (parent_id
-    None = top-level angle). ``[]`` on any failure.
+    ``under_covered`` questions get narrower follow-ups. When ``ranked`` is given, a
+    digest of what was retrieved is shown too and the model may add up to
+    ``_MAX_OUTLINE_ADD`` angles that the outline misses. ``[]`` on any failure.
     """
-    root_query = state.get("root_query", "")
-    # Digest of the strongest retrieved sources (title + abstract snippet).
-    def _fs(s: dict) -> float:
-        try:
-            return float(s.get("final_score") or 0.0)
-        except Exception:
-            return 0.0
-
-    top = sorted(ranked, key=_fs, reverse=True)[:12]
-    if not top:
+    if not budget.allow():
         return []
-    digest = "\n".join(
-        f"- {truncate(str(s.get('title') or ''), 120)}: "
-        f"{truncate(str(s.get('abstract') or ''), 160)}"
-        for s in top
+    notes = {"weak": ", retrieval=off-topic", "ambiguous": ", retrieval=weak"}
+    # show the model the weakest gaps (lowest kept-source count first)
+    gaps = sorted(under_covered, key=lambda s: counts.get(s.get("id"), 0))[:5]
+    outline = "\n".join(
+        f"- {truncate(str(s.get('question') or ''), 200)}" for s in state.get("subtopics") or []
     )
-    system = (
-        "You are the Moderator of a multi-agent deep-research system. You revise "
-        "the research OUTLINE based on what the retrieval ACTUALLY surfaced — "
-        "spotting important facets the original plan missed."
-    )
-    user = (
-        f"RESEARCH GOAL:\n{root_query}\n\n"
-        f"RETRIEVED SOURCES (digest):\n{digest}\n\n"
-        f"Looking at what was retrieved, propose up to {_MAX_OUTLINE_ADD} IMPORTANT "
-        "NEW sub-questions that these sources show are relevant to the goal "
-        "but that a typical outline would have OVERLOOKED. Only add genuinely new "
-        "angles — do NOT restate facets already obviously covered.\n\n"
-        'Return ONLY JSON: {"add":[{"question": str, "perspective": str}]}.\n'
-        f"- Reply in this LANGUAGE: {language}.\n"
-        "- JSON only, no prose, no code fences. Empty add list is fine."
+    parts = [
+        f"ROOT QUESTION:\n{state.get('root_query', '')}",
+        f"EXISTING SUB-QUESTIONS:\n{outline}",
+    ]
+    tasks: list[str] = []
+    if gaps:
+        lines = "\n".join(
+            f"- (id={s.get('id')}, kept_sources={counts.get(s.get('id'), 0)}"
+            f"{notes.get(grades.get(s.get('id'), ''), '')}) "
+            f"{truncate(str(s.get('question') or ''), 200)}"
+            for s in gaps
+        )
+        parts.append(f"UNDER-COVERED SUB-QUESTIONS (too few good sources were found):\n{lines}")
+        tasks.append(
+            f"- queries: 1 to {_MAX_NEW_SUBTOPICS} narrower follow-up sub-questions that would "
+            "close these gaps (more specific phrasing, a missing angle, an adjacent facet). "
+            "parent_id is the id of the under-covered question it refines, else null."
+        )
+    if ranked:
+        top = sorted(ranked, key=lambda s: float(s.get("final_score") or 0.0), reverse=True)[:12]
+        digest = "\n".join(
+            f"- {truncate(clean_text(s.get('title')), 120)}: "
+            f"{truncate(clean_text(s.get('abstract')), 160)}"
+            for s in top
+        )
+        parts.append("RETRIEVED SOURCES (digest):\n" + quote_untrusted("DIGEST", digest))
+        tasks.append(
+            f"- add: up to {_MAX_OUTLINE_ADD} IMPORTANT new sub-questions that the retrieved "
+            "sources show to be relevant to the root question but that the existing ones "
+            "OVERLOOKED. An empty list is fine."
+        )
+    shape = ", ".join(
+        p for p, wanted in (
+            ('"queries": [{"question": str, "parent_id": int|null, "perspective": str}]', gaps),
+            ('"add": [{"question": str, "perspective": str}]', ranked),
+        ) if wanted
     )
     messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
+        {"role": "system", "content": (
+            "You are the Moderator of a deep-research system. You decide which sub-questions "
+            "should be researched next. Output strict JSON only.\n" + UNTRUSTED_RULE
+        )},
+        {"role": "user", "content": (
+            "\n\n".join(parts) + f"\n\nReturn ONLY JSON: {{{shape}}}\n" + "\n".join(tasks)
+            + "\n- Do NOT repeat an existing sub-question.\n"
+            f"- Write in this LANGUAGE: {state.get('language', 'auto')}.\n"
+            "- JSON only, no prose, no code fences."
+        )},
     ]
     try:
         raw = await chat_json("moderator", messages)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="gap_analyzer")
+        errors.append(f"gap_analyzer: chat_json failed: {exc}")
         return []
-    items = raw.get("add") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
-    if not isinstance(items, list):
-        return []
+
+    seen = {_norm_q(str(s.get("question") or "")) for s in state.get("subtopics") or []}
+    parents = {s.get("id") for s in under_covered}
     out: list[dict] = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        q = str(it.get("question") or "").strip()
-        if not q or _norm_q(q) in existing_questions:
-            continue
-        existing_questions.add(_norm_q(q))
-        out.append({
-            "question": truncate(q, 800),
-            "parent_id": None,
-            "perspective": (str(it.get("perspective")).strip()
-                            if it.get("perspective") else "outline revision"),
-        })
-        if len(out) >= _MAX_OUTLINE_ADD:
-            break
+
+    def _collect(items: list, limit: int, perspective: str) -> None:
+        taken = 0
+        for it in items:
+            q = str(it.get("question") or "").strip() if isinstance(it, dict) else ""
+            if not q or _norm_q(q) in seen or taken >= limit:
+                continue
+            seen.add(_norm_q(q))
+            taken += 1
+            out.append({
+                "question": truncate(q, 800),
+                "parent_id": it.get("parent_id") if it.get("parent_id") in parents else None,
+                "perspective": str(it.get("perspective") or "").strip() or perspective,
+            })
+
+    if gaps:
+        _collect(as_list(raw, "queries", "questions", "items", "subtopics", "followups"),
+                 _MAX_NEW_SUBTOPICS, "gap follow-up")
+    if ranked:
+        _collect(as_list(raw, "add") if isinstance(raw, dict) else [],
+                 _MAX_OUTLINE_ADD, "outline revision")
     return out
 
 

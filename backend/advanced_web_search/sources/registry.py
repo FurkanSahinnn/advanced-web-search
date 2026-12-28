@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
 from typing import Optional
 
 from .academic_arxiv import ArxivProvider
@@ -22,6 +21,7 @@ from .academic_pubmed import PubMedProvider
 from .academic_semanticscholar import SemanticScholarProvider
 from .academic_unpaywall import UnpaywallProvider
 from .base import SourceCandidate, SourceProvider
+from .scope import Scope
 from .web_brave import BraveProvider
 from .web_duckduckgo import DuckDuckGoProvider
 from .web_searxng import SearxngProvider
@@ -96,9 +96,9 @@ def enabled_providers(kind: Optional[str] = None) -> list[SourceProvider]:
 async def search_all(
     query: str,
     *,
-    kinds: tuple[str, ...] = ("web", "academic"),
+    kinds: Optional[tuple[str, ...]] = None,
     per_provider_limit: int = 8,
-    since: Optional[date] = None,
+    scope: Optional[Scope] = None,
     language: Optional[str] = None,
     timeout: Optional[float] = None,
 ) -> list[SourceCandidate]:
@@ -106,7 +106,9 @@ async def search_all(
 
     Returns the flat, combined list of candidates (NOT deduped). Exceptions and
     None results are dropped. Known no-op enrichers (unpaywall) are excluded.
+    Hits outside ``scope`` are dropped.
     """
+    kinds = kinds or (scope or Scope()).kinds
     seen: dict[int, SourceProvider] = {}
     providers: list[SourceProvider] = []
     for k in kinds:
@@ -123,17 +125,18 @@ async def search_all(
 
     deadline = _PROVIDER_TIMEOUT if timeout is None else timeout
 
+    async def _search(p: SourceProvider) -> list[SourceCandidate]:
+        queries = [query]
+        if scope and p.kind == "web" and not p.filters_domains:
+            queries = scope.web_queries(query)
+        found = await asyncio.gather(*(
+            p.search(q, limit=per_provider_limit, scope=scope, language=language) for q in queries
+        ))
+        return [c for hits in found for c in hits or []]
+
     async def _run(p: SourceProvider) -> list[SourceCandidate]:
         try:
-            return await asyncio.wait_for(
-                p.search(
-                    query,
-                    limit=per_provider_limit,
-                    since=since,
-                    language=language,
-                ),
-                timeout=deadline,
-            )
+            return await asyncio.wait_for(_search(p), timeout=deadline)
         except asyncio.TimeoutError:
             # One hung provider must not park the whole gather (see _PROVIDER_TIMEOUT).
             log.warning("provider %s timed out after %ss; skipped",
@@ -151,6 +154,8 @@ async def search_all(
         if isinstance(res, BaseException) or res is None:
             continue
         for cand in res:
-            if cand is not None:
+            if cand is not None and not (scope and scope.problem(cand)):
+                if scope:
+                    scope.clean(cand)
                 combined.append(cand)
     return combined

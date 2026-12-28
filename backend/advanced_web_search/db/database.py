@@ -12,6 +12,8 @@ should call DB work from async code via `asyncio.to_thread(...)`.
 
 from __future__ import annotations
 
+import logging
+import re
 import sqlite3
 import threading
 import time
@@ -112,6 +114,18 @@ class _SerializedConnection:
         with _write_lock:
             return self._raw.executescript(script)
 
+    def begin(self):
+        """``BEGIN IMMEDIATE`` that fails at once when another connection writes."""
+        self.without_waiting("BEGIN IMMEDIATE")
+
+    def without_waiting(self, sql):
+        with _write_lock:
+            self._raw.execute("PRAGMA busy_timeout=0")
+            try:
+                return self._raw.execute(sql).fetchall()
+            finally:
+                self._raw.execute(f"PRAGMA busy_timeout={_READ_BUSY_MS}")
+
     def commit(self):
         with _write_lock:
             return self._raw.commit()
@@ -136,11 +150,11 @@ class _SerializedConnection:
         # Fall back to the raw connection for anything not overridden.
         return getattr(self._raw, name)
 
-# A write transaction on the relational connection can briefly collide with the
-# LangGraph checkpointer's aiosqlite connection (both write the same WAL file):
-# SQLite returns SQLITE_BUSY ("database is locked") immediately on a writer vs
-# writer conflict, BEFORE the busy_timeout handler can help. Retry a bounded
-# number of times with a short backoff so a transient lock never aborts a node.
+# How long a write waits for another connection (the LangGraph checkpointer, a
+# second server) to finish its own, and how often a whole transaction is repeated
+# when that connection still gets in between.
+_BUSY_TIMEOUT = 30.0
+_READ_BUSY_MS = 8000
 _BUSY_RETRIES = 8
 _BUSY_BACKOFF = 0.05  # seconds, grows linearly per attempt
 
@@ -217,6 +231,19 @@ def _apply_migrations(conn) -> None:
     if "llm_calls" not in rncols:
         conn.execute("ALTER TABLE runs ADD COLUMN llm_calls INTEGER NOT NULL DEFAULT 0")
 
+    # Background runs: each run's own settings, its approval decision and why it
+    # is paused (see graph/runner.py).
+    for col in ("config", "decision", "pause_reason", "pause_message", "pause_provider", "resume_at"):
+        if col not in rncols:
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+    if "second_opinion" not in rncols:
+        conn.execute("ALTER TABLE runs ADD COLUMN second_opinion TEXT")
+    if "integrity" not in _column_names(conn, "sources"):
+        conn.execute("ALTER TABLE sources ADD COLUMN integrity TEXT")
+    if "config" not in _column_names(conn, "repo_searches"):
+        conn.execute("ALTER TABLE repo_searches ADD COLUMN config TEXT")
+    _move_run_flags(conn)
+
     # Contextual Retrieval: `chunks.text` stores the CONTEXTUALIZED chunk (a
     # situating prefix + the chunk), which is what gets embedded into vec_chunks
     # and FTS-indexed (so a chunk that lost its document context still matches).
@@ -226,6 +253,26 @@ def _apply_migrations(conn) -> None:
     chcols = _column_names(conn, "chunks")
     if "raw_text" not in chcols:
         conn.execute("ALTER TABLE chunks ADD COLUMN raw_text TEXT")
+
+
+def _move_run_flags(conn) -> None:
+    """Per-run flags used to be rows in app_settings that nothing cleaned up.
+
+    An approval that was given but not acted on yet moves to its run; cancel
+    flags are redundant with the run's status.
+    """
+    for key, value in conn.execute(
+        "SELECT key, value FROM app_settings WHERE key LIKE 'pending\\_approval:%' ESCAPE '\\'"
+    ).fetchall():
+        run_id = key.partition(":")[2]
+        if run_id.isdigit() and value and value != "null":
+            conn.execute(
+                "UPDATE runs SET decision=? WHERE id=? AND decision IS NULL", (value, int(run_id))
+            )
+    conn.execute(
+        "DELETE FROM app_settings WHERE key LIKE 'pending\\_approval:%' ESCAPE '\\'"
+        " OR key LIKE 'cancel:%' OR key LIKE 'repo\\_cancel:%' ESCAPE '\\'"
+    )
 
 
 def _load_sqlite_vec(conn: sqlite3.Connection) -> bool:
@@ -238,8 +285,6 @@ def _load_sqlite_vec(conn: sqlite3.Connection) -> bool:
         return True
     except Exception as exc:  # pragma: no cover - environment dependent
         # Vector search degrades to FTS-only; never fatal.
-        import logging
-
         logging.getLogger("advanced_web_search.db").warning("sqlite-vec unavailable: %s", exc)
         return False
 
@@ -261,44 +306,42 @@ def vec_available() -> bool:
 def tx() -> Iterator[sqlite3.Connection]:
     """Serialized write transaction.
 
-    Opens an explicit ``BEGIN IMMEDIATE`` so the writer lock is acquired up
-    front (under our process-wide write lock), then commits. ``BEGIN IMMEDIATE``
-    makes SQLite's busy-timeout handler actually apply to the lock acquisition,
-    so a transient collision with the checkpointer's connection on the shared
-    WAL file waits (up to ``busy_timeout``) instead of failing immediately with
-    ``SQLITE_BUSY``. A short application-level retry covers the residual race.
+    ``BEGIN IMMEDIATE`` takes SQLite's write lock up front. When the LangGraph
+    checkpointer holds it on its own connection, we wait WITHOUT holding ours:
+    the checkpointer commits from the event loop, and the event loop may just be
+    waiting for our connection to read a setting. Holding on to it would block
+    all three until the timeout.
     """
     conn = get_conn()
-    with _write_lock:
-        last_exc: BaseException | None = None
-        for attempt in range(_BUSY_RETRIES):
+    deadline = time.monotonic() + _BUSY_TIMEOUT
+    delay = 0.002
+    while True:
+        with _write_lock:
             try:
-                conn.execute("BEGIN IMMEDIATE")
-            except Exception as exc:
-                if _is_locked_error(exc) and attempt < _BUSY_RETRIES - 1:
-                    last_exc = exc
-                    time.sleep(_BUSY_BACKOFF * (attempt + 1))
-                    continue
-                raise
-            try:
-                yield conn
-                conn.commit()
-                return
-            except Exception:
+                conn.begin()
+            except sqlite3.OperationalError as exc:
+                if not _is_locked_error(exc) or time.monotonic() > deadline:
+                    raise
+            else:
                 try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                raise
-        if last_exc is not None:
-            raise last_exc
+                    yield conn
+                    conn.commit()
+                    return
+                except BaseException:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
 
 
 def run_in_tx(fn):
     """Run ``fn(conn)`` inside a write transaction, retrying the WHOLE body on a
     transient lock.
 
-    ``tx()`` only retries acquiring ``BEGIN IMMEDIATE``; a collision with the
+    ``tx()`` only waits for ``BEGIN IMMEDIATE``; a collision with the
     checkpointer's connection on the shared WAL file can also surface part-way
     through the statements or at ``commit()``. A ``@contextmanager`` cannot
     replay its caller's ``with`` body, so callers whose transaction must be
@@ -351,7 +394,7 @@ def init_db() -> "_SerializedConnection":
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA busy_timeout=8000;")
+        conn.execute(f"PRAGMA busy_timeout={_READ_BUSY_MS};")
         conn.execute("PRAGMA synchronous=NORMAL;")
         # Bound the WAL file's on-disk growth. The LangGraph checkpointer
         # re-serializes the whole (additively accumulating) ResearchState to this
@@ -370,15 +413,30 @@ def init_db() -> "_SerializedConnection":
         # 1) relational schema
         conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
 
-        # 1b) idempotent column migrations for already-existing DBs
-        _apply_migrations(conn)
+        # 1b) idempotent column migrations for already-existing DBs. In one transaction,
+        #     so a second process that starts at the same moment sees the added columns.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_migrations(conn)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
         # 2) full-text indexes (external-content FTS5 + sync triggers)
         conn.executescript(_FTS_DDL)
 
         # 3) vector table (only if the extension loaded)
         if _vec_available:
-            conn.executescript(_VEC_DDL.format(dim=settings.embed_dim))
+            try:
+                _ensure_vec_table(conn, settings.embed_dim)
+            except Exception as exc:
+                # Rolled back, so the stored vectors are intact and the next start
+                # tries again. Search is lexical-only until then.
+                logging.getLogger("advanced_web_search.db").warning(
+                    "vector table setup failed, vector search is off: %s", exc
+                )
+                _vec_available = False
 
         conn.commit()
         _conn = _SerializedConnection(conn)
@@ -411,11 +469,55 @@ CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
 END;
 """
 
-# vec0 virtual table keyed by chunks.id (rowid). `dim` filled from settings.
+# vec0 virtual table keyed by chunks.id. `run_id` is the partition key, so a
+# search reads (and ranks) the vectors of one run only. Space is allocated per
+# partition in blocks of `chunk_size` vectors; the default of 1024 would take
+# ~4 MB for every small run.
 _VEC_DDL = """
 CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+    run_id INTEGER PARTITION KEY,
     chunk_id INTEGER PRIMARY KEY,
     source_id INTEGER,
-    embedding FLOAT[{dim}]
-);
+    embedding FLOAT[{dim}],
+    chunk_size=256
+)
 """
+
+
+def _ensure_vec_table(conn: sqlite3.Connection, dim: int) -> None:
+    """Create ``vec_chunks``, or rebuild a table from before the run_id partition.
+
+    The rebuild keeps the vectors (re-embedding would take hours) and drops those
+    whose chunk no longer exists.
+    """
+    def _ddl() -> str:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
+        return row[0] if row else ""
+
+    if not _ddl():
+        conn.execute(_VEC_DDL.format(dim=dim))
+        return
+    if "partition key" in _ddl().lower():
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ddl = _ddl()  # another process may have been faster
+        if "partition key" not in ddl.lower():
+            stored_dim = re.search(r"float\[(\d+)\]", ddl, re.I)
+            conn.execute(
+                "CREATE TABLE vec_chunks_migration AS "
+                "SELECT s.run_id, v.chunk_id, v.source_id, v.embedding FROM vec_chunks v "
+                "JOIN chunks c ON c.id = v.chunk_id JOIN sources s ON s.id = c.source_id"
+            )
+            conn.execute("DROP TABLE vec_chunks")
+            conn.execute(_VEC_DDL.format(dim=stored_dim.group(1) if stored_dim else dim))
+            conn.execute(
+                "INSERT INTO vec_chunks(run_id, chunk_id, source_id, embedding) "
+                "SELECT run_id, chunk_id, source_id, embedding FROM vec_chunks_migration "
+                "ORDER BY run_id"
+            )
+            conn.execute("DROP TABLE vec_chunks_migration")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
-from .base import SourceCandidate, SourceProvider
+from .base import SourceCandidate, SourceProvider, iso_date
+from .scope import Scope
 
 
 class SemanticScholarProvider(SourceProvider):
@@ -24,14 +24,17 @@ class SemanticScholarProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         params = {
             "query": query,
             "limit": limit,
-            "fields": "title,abstract,year,authors,venue,citationCount,externalIds,openAccessPdf,url",
+            "fields": "title,abstract,year,publicationDate,publicationTypes,authors,venue,journal,"
+                      "citationCount,externalIds,isOpenAccess,openAccessPdf,url",
         }
+        if scope and scope.dated:
+            params["publicationDateOrYear"] = f"{scope.since}:{scope.until}"
         headers = None
         api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
         if api_key:
@@ -70,11 +73,12 @@ class SemanticScholarProvider(SourceProvider):
         arxiv_id = ext.get("ArXiv")
 
         oa_pdf = r.get("openAccessPdf") or {}
-        pdf_url = oa_pdf.get("url")
-        is_oa = bool(pdf_url)
+        pdf_url = oa_pdf.get("url") or None  # "" when there is none
+        is_oa = bool(pdf_url or r.get("isOpenAccess"))
 
         year = r.get("year")
-        published_date = str(year) if year else None
+        published_date = iso_date(r.get("publicationDate")) or (str(year) if year else None)
+        venue = clean_text(r.get("venue")) or clean_text((r.get("journal") or {}).get("name"))
 
         url = r.get("url") or (f"https://doi.org/{doi}" if doi else "") or pdf_url or ""
         title = clean_text(r.get("title")) or url
@@ -87,7 +91,7 @@ class SemanticScholarProvider(SourceProvider):
             provider=self.name,
             kind="academic",
             authors=authors,
-            venue=clean_text(r.get("venue")) or None,
+            venue=venue or None,
             published_date=published_date,
             abstract=clean_text(r.get("abstract")) or None,
             pdf_url=pdf_url,

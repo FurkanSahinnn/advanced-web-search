@@ -7,7 +7,7 @@ score. Weights are mode-dependent (search vs trending, which weights momentum
 up) and user-editable via ``app_settings`` (namespaced ``repo_score_weights`` /
 ``repo_trending_weights``). Relevance is the dominant signal — the cross-encoder
 rerank of the repo's name+description+README against the intent — with a
-keyword-overlap fallback when the reranker degrades to identity mode.
+keyword-overlap fallback when no reranker model is available.
 
 Never raises: any failure yields a neutral breakdown so one bad repo can't sink
 the batch.
@@ -217,7 +217,7 @@ async def score_repos(
         except Exception as exc:
             log.warning("scoring repo %s failed: %s", repo.get("full_name"), exc)
             final_score = 0.0
-            breakdown = {k: 0.0 for k in _SIGNALS}
+            breakdown = dict.fromkeys(_SIGNALS, 0.0)
             breakdown.update({"final": 0.0, "match_score": 0, "weights": norm_w,
                               "reranker_degraded": bool(degraded)})
         out.append({**repo, "score": breakdown, "final_score": final_score, "kept": final_score >= 0.35})

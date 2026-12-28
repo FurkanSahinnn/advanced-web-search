@@ -27,7 +27,8 @@ Storage (all JSON rows in ``app_settings``; no schema change — stays additive)
   ``vault_secrets`` -> {"<name>":{"n":b64,"ct":b64}, ...}  (ciphertext only)
 
 Non-secret runtime overrides (plaintext ``app_settings``), editable in the UI:
-  ``active_llm``      -> {"kind":"auto|cloud|ollama|custom","provider":<name?>}
+  ``active_llm``      -> {"kind":"auto|cloud|ollama|custom|cli","provider":<name?>,
+                          "model":<str?>,"effort":<str?>}  (provider = CLI name for cli)
   ``ollama_base_url`` -> str
   ``local_model``     -> str
   ``custom_endpoint`` -> {"base_url":str,"model":str}   (OpenAI-compatible)
@@ -46,6 +47,7 @@ import time
 from typing import Any
 
 from ..config import get_settings
+from .model_ids import CLI_PROVIDERS
 
 _log = logging.getLogger("advanced_web_search.vault")
 
@@ -71,6 +73,9 @@ _GITHUB = "github"  # secret name for the GitHub token (NOT a cloud LLM provider
 # so a concurrent unlock/lock can't tear the cache.
 _state_lock = threading.RLock()
 _derived_key: bytes | None = None
+# Serializes read-modify-write cycles on the stored vault rows (the API runs each
+# request in its own worker thread). Always taken before `_state_lock`.
+_mutation_lock = threading.RLock()
 _secrets_cache: dict[str, str] | None = None
 
 # Throttle online password guessing: each consecutive wrong unlock adds an
@@ -133,6 +138,25 @@ def _put(key: str, value: Any) -> None:
     from ..db import repositories
 
     repositories.set_setting(key, value)
+
+
+def _put_vault(meta: dict, secrets: dict) -> None:
+    """Write both vault rows atomically: ciphertext is only readable together
+    with the salt it was sealed under, so a crash must never separate them."""
+    from ..db import repositories
+
+    repositories.set_settings({"vault_meta": meta, "vault_secrets": secrets})
+
+
+def _new_meta(key: bytes, salt: bytes, providers: list[str]) -> dict:
+    return {
+        "v": 1,
+        "kdf": "pbkdf2-sha256",
+        "iterations": _KDF_ITERATIONS,
+        "salt": _b64e(salt),
+        "verifier": _encrypt(key, _VERIFY_CONST.decode("latin-1")),
+        "providers": providers,
+    }
 
 
 def _delete(key: str) -> None:
@@ -200,19 +224,7 @@ def setup(master_password: str) -> dict:
     try:
         salt = os.urandom(_SALT_BYTES)
         key = _derive(master_password, salt, _KDF_ITERATIONS)
-        verifier = _encrypt(key, _VERIFY_CONST.decode("latin-1"))
-        _put(
-            "vault_meta",
-            {
-                "v": 1,
-                "kdf": "pbkdf2-sha256",
-                "iterations": _KDF_ITERATIONS,
-                "salt": _b64e(salt),
-                "verifier": verifier,
-                "providers": [],
-            },
-        )
-        _put("vault_secrets", {})
+        _put_vault(_new_meta(key, salt, []), {})
         with _state_lock:
             _derived_key = key
             _secrets_cache = {}
@@ -274,37 +286,40 @@ def lock() -> None:
 
 
 def change_password(old_password: str, new_password: str) -> dict:
-    """Re-key the vault: verify old password, re-encrypt everything under new."""
+    """Re-key the vault: verify old password, re-encrypt everything under new.
+
+    Refuses while a stored entry cannot be decrypted: re-keying would make it
+    unrecoverable, so the user first deletes or re-enters that key.
+    """
     global _derived_key, _secrets_cache
-    if not new_password:
-        return {"ok": False, "error": "empty new password"}
-    res = unlock(old_password)
-    if not res["ok"]:
-        return res
-    try:
-        with _state_lock:
-            secrets = dict(_secrets_cache or {})
-        salt = os.urandom(_SALT_BYTES)
-        key = _derive(new_password, salt, _KDF_ITERATIONS)
-        new_blob = {name: _encrypt(key, val) for name, val in secrets.items()}
-        _put(
-            "vault_meta",
-            {
-                "v": 1,
-                "kdf": "pbkdf2-sha256",
-                "iterations": _KDF_ITERATIONS,
-                "salt": _b64e(salt),
-                "verifier": _encrypt(key, _VERIFY_CONST.decode("latin-1")),
-                "providers": list(secrets.keys()),
-            },
-        )
-        _put("vault_secrets", new_blob)
-        with _state_lock:
-            _derived_key = key
-            _secrets_cache = secrets
-        return {"ok": True, "error": None}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc) or exc.__class__.__name__}
+    if len(new_password or "") < _MIN_PASSWORD_LEN:
+        return {"ok": False, "error": f"password must be at least {_MIN_PASSWORD_LEN} characters"}
+    with _mutation_lock:
+        res = unlock(old_password)
+        if not res["ok"]:
+            return res
+        if corrupt := res.get("corrupt_entries"):
+            return {
+                "ok": False,
+                "error": "these stored keys cannot be decrypted; delete or re-enter them first: "
+                         + ", ".join(corrupt),
+                "corrupt_entries": corrupt,
+            }
+        try:
+            with _state_lock:
+                secrets = dict(_secrets_cache or {})
+            salt = os.urandom(_SALT_BYTES)
+            key = _derive(new_password, salt, _KDF_ITERATIONS)
+            _put_vault(
+                _new_meta(key, salt, list(secrets)),
+                {name: _encrypt(key, val) for name, val in secrets.items()},
+            )
+            with _state_lock:
+                _derived_key = key
+                _secrets_cache = secrets
+            return {"ok": True, "error": None}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or exc.__class__.__name__}
 
 
 def reset() -> None:
@@ -328,45 +343,44 @@ def set_key(name: str, value: str) -> dict:
         return {"ok": False, "error": "missing name"}
     if not value:
         return {"ok": False, "error": "empty key"}
-    with _state_lock:
-        key = _derived_key
-    if key is None:
-        return {"ok": False, "error": "vault locked"}
-    try:
-        blob = _secrets_blob()
-        blob[name] = _encrypt(key, value)
-        _put("vault_secrets", blob)
-        m = _meta() or {}
-        names = [n for n in (m.get("providers") or []) if n != name] + [name]
-        m["providers"] = names
-        _put("vault_meta", m)
+    with _mutation_lock:
         with _state_lock:
-            if _secrets_cache is None:
-                _secrets_cache = {}
-            _secrets_cache[name] = value
-        return {"ok": True, "error": None}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc) or exc.__class__.__name__}
+            key = _derived_key
+        if key is None:
+            return {"ok": False, "error": "vault locked"}
+        try:
+            blob = _secrets_blob()
+            blob[name] = _encrypt(key, value)
+            m = _meta() or {}
+            m["providers"] = [n for n in (m.get("providers") or []) if n != name] + [name]
+            _put_vault(m, blob)
+            with _state_lock:
+                if _secrets_cache is None:
+                    _secrets_cache = {}
+                _secrets_cache[name] = value
+            return {"ok": True, "error": None}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or exc.__class__.__name__}
 
 
 def delete_key(name: str) -> dict:
     """Remove a stored secret. Allowed only while unlocked (UI manages keys)."""
     global _secrets_cache
-    if not is_unlocked():
-        return {"ok": False, "error": "vault locked"}
-    try:
-        blob = _secrets_blob()
-        blob.pop(name, None)
-        _put("vault_secrets", blob)
-        m = _meta() or {}
-        m["providers"] = [n for n in (m.get("providers") or []) if n != name]
-        _put("vault_meta", m)
-        with _state_lock:
-            if _secrets_cache is not None:
-                _secrets_cache.pop(name, None)
-        return {"ok": True, "error": None}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc) or exc.__class__.__name__}
+    with _mutation_lock:
+        if not is_unlocked():
+            return {"ok": False, "error": "vault locked"}
+        try:
+            blob = _secrets_blob()
+            blob.pop(name, None)
+            m = _meta() or {}
+            m["providers"] = [n for n in (m.get("providers") or []) if n != name]
+            _put_vault(m, blob)
+            with _state_lock:
+                if _secrets_cache is not None:
+                    _secrets_cache.pop(name, None)
+            return {"ok": True, "error": None}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or exc.__class__.__name__}
 
 
 def _cache_get(name: str) -> str | None:
@@ -385,8 +399,20 @@ def effective_cloud_key(provider: str) -> str | None:
     val = _cache_get(provider)
     if val:
         return val
+    return _env_key(provider)
+
+
+def _env_key(provider: str) -> str | None:
     env = CLOUD_ENV.get(provider)
-    return os.getenv(env) if env else None
+    val = os.getenv(env) if env else None
+    if not val and provider == "gemini":
+        val = os.getenv("GOOGLE_API_KEY")  # litellm accepts this name as well
+    return val or None
+
+
+def key_is_locked(provider: str) -> bool:
+    """A key for ``provider`` is stored but unreadable until the vault is unlocked."""
+    return not is_unlocked() and provider in secret_names()
 
 
 def effective_custom_key() -> str | None:
@@ -437,9 +463,7 @@ def key_status(provider: str) -> dict:
             "key_source": "vault",
             "key_hint": _last4(_cache_get(provider)),  # None while locked
         }
-    env = CLOUD_ENV.get(provider)
-    env_val = os.getenv(env) if env else None
-    if env_val:
+    if env_val := _env_key(provider):
         return {"key_set": True, "key_source": "env", "key_hint": _last4(env_val)}
     return {"key_set": False, "key_source": None, "key_hint": None}
 
@@ -448,16 +472,54 @@ def key_status(provider: str) -> dict:
 # Non-secret runtime overrides (active selection, endpoints) — DB > env default
 # --------------------------------------------------------------------------- #
 
+ACTIVE_KINDS: tuple[str, ...] = ("auto", "cloud", "ollama", "custom", "cli")
+
+
+def _active(kind: str = "auto", provider: Any = None, model: Any = None, effort: Any = None) -> dict:
+    def _clean(v: Any) -> str | None:
+        return (v.strip() or None) if isinstance(v, str) else None
+
+    if kind == "auto":
+        return {"kind": "auto", "provider": None, "model": None, "effort": None}
+    return {
+        "kind": kind,
+        "provider": _clean(provider) if kind in ("cloud", "cli") else None,
+        "model": _clean(model),
+        "effort": _clean(effort) if kind == "cli" else None,
+    }
+
+
+def _active_problem(sel: dict) -> str | None:
+    """Why a selection cannot be stored/used, or None when it is well-formed."""
+    if sel["kind"] not in ACTIVE_KINDS:
+        return f"unknown LLM kind: {sel['kind']!r}"
+    if sel["kind"] == "cloud" and sel["provider"] not in CLOUD_ENV:
+        return f"unknown cloud provider: {sel['provider']!r}"
+    if sel["kind"] == "cli" and sel["provider"] not in CLI_PROVIDERS:
+        return f"unknown CLI: {sel['provider']!r}"
+    return None
+
+
 def current_active_llm() -> dict:
+    """The saved selection: ``{kind, provider, model, effort}``."""
     a = _get("active_llm")
-    if isinstance(a, dict) and a.get("kind") in {"auto", "cloud", "ollama", "custom"}:
-        return a
-    return {"kind": "auto", "provider": None}
+    if not isinstance(a, dict):
+        return _active()
+    sel = _active(str(a.get("kind") or "auto"), a.get("provider"), a.get("model"), a.get("effort"))
+    if problem := _active_problem(sel):
+        _log.warning("ignoring the saved LLM selection: %s", problem)
+        return _active()
+    return sel
 
 
-def set_active_llm(kind: str, provider: str | None = None) -> None:
-    kind = kind if kind in {"auto", "cloud", "ollama", "custom"} else "auto"
-    _put("active_llm", {"kind": kind, "provider": provider})
+def set_active_llm(
+    kind: str, provider: str | None = None, model: str | None = None, effort: str | None = None
+) -> None:
+    """Save the selection; raises ValueError instead of storing something else."""
+    sel = _active(kind, provider, model, effort)
+    if problem := _active_problem(sel):
+        raise ValueError(problem)
+    _put("active_llm", sel)
 
 
 def current_ollama_base_url() -> str:
@@ -467,7 +529,7 @@ def current_ollama_base_url() -> str:
     return get_settings().ollama_base_url
 
 
-def set_ollama_base_url(url: str) -> None:
+def set_ollama_base_url(url: str | None) -> None:
     _put("ollama_base_url", (url or "").strip())
 
 

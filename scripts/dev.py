@@ -74,7 +74,7 @@ def main() -> int:
             frontend = _spawn(FRONTEND_CMD, "frontend")
             procs.append(frontend)
         except FileNotFoundError:
-            print("ERROR: 'pnpm' not found. Install Node 18+ and pnpm to run the frontend.")
+            print("ERROR: 'pnpm' not found. Install Node 20+ and pnpm to run the frontend.")
             backend.terminate()
             backend.wait()
             return 1

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS projects (
     root_query       TEXT    NOT NULL,
     language         TEXT    NOT NULL DEFAULT 'auto',   -- 'auto' | 'tr' | 'en' | ... (search hint)
     report_languages TEXT,                              -- JSON array of report output langs (nullable)
-    status           TEXT    NOT NULL DEFAULT 'created', -- created|planning|awaiting_approval|running|done|error
+    status           TEXT    NOT NULL DEFAULT 'created', -- only used while a project has no run; readers get the latest run's status
     created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at       TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -41,10 +41,17 @@ CREATE TABLE IF NOT EXISTS runs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     thread_id      TEXT    NOT NULL,               -- LangGraph checkpoint thread id
-    status         TEXT    NOT NULL DEFAULT 'running', -- running|awaiting_approval|done|error|cancelled
+    status         TEXT    NOT NULL DEFAULT 'created', -- created|running|awaiting_approval|paused|done|error|cancelled
     error          TEXT,
     started_at     TEXT    NOT NULL DEFAULT (datetime('now')),
-    finished_at    TEXT
+    finished_at    TEXT,
+    config         TEXT,                           -- JSON: this run's own settings (depth, weights, scope, ...)
+    decision       TEXT,                           -- JSON: the ApprovalDecision, once given
+    pause_reason   TEXT,                           -- auth|rate_limit|not_installed|unavailable|interrupted
+    pause_message  TEXT,
+    pause_provider TEXT,
+    resume_at      TEXT,                           -- ISO UTC: when a usage limit resets
+    second_opinion TEXT                            -- JSON: the latest second opinion (model, status, counts)
 );
 CREATE INDEX IF NOT EXISTS ix_runs_project ON runs(project_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_runs_thread ON runs(thread_id);
@@ -68,6 +75,7 @@ CREATE TABLE IF NOT EXISTS sources (
     cited_by_count INTEGER,
     is_oa          INTEGER NOT NULL DEFAULT 0,
     raw            TEXT,                            -- JSON of provider payload
+    integrity      TEXT,                            -- JSON: retracted|corrected|concern, notice, whether it was checked
     fetched_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS ix_sources_run ON sources(run_id);
@@ -123,6 +131,18 @@ CREATE TABLE IF NOT EXISTS citations (
 );
 CREATE INDEX IF NOT EXISTS ix_citations_claim ON citations(claim_id);
 
+-- What another model (a "second opinion") says about a claim. The Verifier's own
+-- verdict stays on the citations; this never replaces it.
+CREATE TABLE IF NOT EXISTS claim_reviews (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id     INTEGER NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    model        TEXT NOT NULL,
+    verdict      TEXT NOT NULL,                      -- supported|partial|unsupported|unverifiable
+    rationale    TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (claim_id, model)
+);
+
 -- Final cited output of a run. One row per (run, language); newest wins.
 -- `ord` gives primary-first ordering (ord=0 = primary report).
 CREATE TABLE IF NOT EXISTS reports (
@@ -141,10 +161,21 @@ CREATE TABLE IF NOT EXISTS reports (
 );
 CREATE INDEX IF NOT EXISTS ix_reports_run ON reports(run_id);
 
+-- Everything a run told the UI, in order. The SSE stream reads from here, so a
+-- client can leave and come back. `payload` is the complete frame (with its seq).
+-- Report text (`token`) rows only live until the finished report is stored.
+CREATE TABLE IF NOT EXISTS run_events (
+    run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    type        TEXT    NOT NULL,
+    payload     TEXT    NOT NULL,                   -- JSON
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (run_id, seq)
+);
+
 -- Research trail: the actual search queries issued per subtopic/round, with the
--- raw hit count. SSE log frames are live-only and discarded; this persists the
--- queries so a reopened run can show "what was searched". (Plain new table, so
--- CREATE IF NOT EXISTS adds it to existing DBs on the next startup.)
+-- raw hit count. (Plain new table, so CREATE IF NOT EXISTS adds it to existing
+-- DBs on the next startup.)
 CREATE TABLE IF NOT EXISTS run_queries (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -189,11 +220,22 @@ CREATE TABLE IF NOT EXISTS repo_searches (
     error        TEXT,
     run_id       INTEGER,                             -- nullable; set only when 'ask this repo' indexing is used
     comparison   TEXT,                                -- JSON: cross-repo comparison (persisted so a reopened search shows it)
+    config       TEXT,                                -- JSON: this search's own settings (depth, active_llm)
     tokens_in    INTEGER NOT NULL DEFAULT 0,
     tokens_out   INTEGER NOT NULL DEFAULT 0,
     cost_usd     REAL    NOT NULL DEFAULT 0,
     llm_calls    INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Same as run_events, for repo searches (their ids are a separate number range).
+CREATE TABLE IF NOT EXISTS repo_events (
+    search_id   INTEGER NOT NULL REFERENCES repo_searches(id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    type        TEXT    NOT NULL,
+    payload     TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (search_id, seq)
 );
 
 -- One repo card returned by a search.

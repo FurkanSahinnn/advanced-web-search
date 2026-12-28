@@ -19,7 +19,6 @@ import json
 import re
 from typing import Any, Optional
 
-
 # --------------------------------------------------------------------------- #
 # Field extraction helpers
 # --------------------------------------------------------------------------- #
@@ -136,7 +135,17 @@ def _cite_key(src: dict, i: int) -> str:
     if not key:
         sid = _s(src.get("id"))
         key = f"aws{sid}" if sid else f"aws{i}"
-    # Disambiguate keys that would otherwise collide across the list.
+    return key
+
+
+def _unique_key(src: dict, i: int, used_keys: set[str]) -> str:
+    """``_cite_key``, told apart from the ones already used in the same list."""
+    key = base = _cite_key(src, i)
+    n = 1
+    while key in used_keys:
+        n += 1
+        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
+    used_keys.add(key)
     return key
 
 
@@ -146,28 +155,30 @@ def _is_article(src: dict) -> bool:
     kind = _s(src.get("kind")).lower()
     if kind in ("academic", "preprint", "journal", "paper", "article"):
         return True
-    if _s(src.get("venue")):
-        return True
-    return False
+    # The "venue" of a web page is the name of its site, not a journal.
+    return kind not in ("web", "code") and bool(_s(src.get("venue")))
 
 
 # --------------------------------------------------------------------------- #
 # BibTeX
 # --------------------------------------------------------------------------- #
 
-def _bib_escape(text: str) -> str:
+_BIB_SPECIAL = str.maketrans({
+    "\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
+    **{ch: "\\" + ch for ch in "&%$#_{}"},
+})
+
+
+def _bib_escape(text: Any) -> str:
     """Escape characters that break BibTeX field values."""
-    text = _s(text)
-    if not text:
-        return ""
-    # Escape backslash first, then special chars.
-    text = text.replace("\\", r"\textbackslash{}")
-    for ch in "&%$#_{}":
-        text = text.replace(ch, "\\" + ch)
-    text = text.replace("~", r"\textasciitilde{}").replace("^", r"\textasciicircum{}")
-    # Collapse newlines.
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    return re.sub(r"\s+", " ", _s(text)).translate(_BIB_SPECIAL)
+
+
+def _bib_verbatim(text: Any) -> str:
+    """A url/doi value. These fields are read verbatim: an escaped ``\\&`` or
+    ``\\_`` would end up in the link, only braces and backslashes must go."""
+    out = re.sub(r"\s+", "%20", _s(text))
+    return out.replace("\\", "%5C").replace("{", "%7B").replace("}", "%7D")
 
 
 def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
@@ -175,13 +186,7 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
     is_art = _is_article(src)
     etype = "article" if is_art else "misc"
 
-    key = _cite_key(src, i)
-    base = key
-    n = 1
-    while key in used_keys:
-        n += 1
-        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
-    used_keys.add(key)
+    key = _unique_key(src, i, used_keys)
 
     fields: list[tuple[str, str]] = []
     title = _bib_escape(src.get("title")) or _bib_escape(src.get("canonical_id"))
@@ -198,11 +203,11 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
         fields.append(("journal" if is_art else "howpublished", venue))
     doi = _doi(src)
     if doi:
-        fields.append(("doi", _bib_escape(doi)))
+        fields.append(("doi", _bib_verbatim(doi)))
     url = _s(src.get("url")) or _s(src.get("pdf_url"))
     if url:
-        fields.append(("url", _bib_escape(url)))
-    note_bits = [b for b in (_s(src.get("provider")), _s(src.get("kind"))) if b]
+        fields.append(("url", _bib_verbatim(url)))
+    note_bits = [b for b in (_integrity_note(src), _s(src.get("provider")), _s(src.get("kind"))) if b]
     if note_bits:
         fields.append(("note", _bib_escape(" / ".join(note_bits))))
 
@@ -255,6 +260,8 @@ def _ris_record(src: dict) -> str:
     abstract = _ris_clean(src.get("abstract"))
     if abstract:
         lines.append(f"AB  - {abstract}")
+    if note := _integrity_note(src):
+        lines.append(f"N1  - {_ris_clean(note)}")
     lines.append("ER  - ")
     return "\n".join(lines)
 
@@ -270,10 +277,10 @@ def to_ris(sources: list[dict]) -> str:
 # CSL-JSON
 # --------------------------------------------------------------------------- #
 
-def _csl_item(src: dict, i: int) -> dict:
+def _csl_item(src: dict, i: int, used_keys: set[str]) -> dict:
     src = src or {}
     item: dict[str, Any] = {
-        "id": _cite_key(src, i),
+        "id": _unique_key(src, i, used_keys),
         "type": "article-journal" if _is_article(src) else "webpage",
     }
     title = _s(src.get("title")) or _s(src.get("canonical_id"))
@@ -312,13 +319,16 @@ def _csl_item(src: dict, i: int) -> dict:
     abstract = _s(src.get("abstract"))
     if abstract:
         item["abstract"] = abstract
+    if note := _integrity_note(src):
+        item["note"] = note
     return item
 
 
 def to_csl_json(sources: list[dict]) -> str:
     """Render sources as a CSL-JSON array string."""
     sources = sources or []
-    items = [_csl_item(s, i + 1) for i, s in enumerate(sources)]
+    used: set[str] = set()
+    items = [_csl_item(s, i + 1, used) for i, s in enumerate(sources)]
     return json.dumps(items, ensure_ascii=False, indent=2)
 
 
@@ -326,8 +336,8 @@ def to_csl_json(sources: list[dict]) -> str:
 # Human-readable reference line
 # --------------------------------------------------------------------------- #
 
-def _reference_line(src: dict) -> str:
-    """A compact human-readable citation: Authors (Year). Title. Venue. DOI/URL."""
+def _reference_parts(src: dict) -> tuple[str, str]:
+    """(citation text, link) for one source: Authors (Year). Title. Venue. + DOI/URL."""
     src = src or {}
     parts: list[str] = []
     authors = _authors(src)
@@ -345,14 +355,59 @@ def _reference_line(src: dict) -> str:
     if venue:
         parts.append(venue.rstrip(".") + ".")
     doi = _doi(src)
-    if doi:
-        parts.append(f"https://doi.org/{doi}")
+    link = f"https://doi.org/{doi}" if doi else _s(src.get("url")) or _s(src.get("pdf_url"))
+    text = re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
+    if not text and not link:
+        text = _s(src.get("canonical_id")) or "(untitled source)"
+    return text, re.sub(r"\s+", "%20", link)
+
+
+# Characters that would turn a title into markup inside a markdown document.
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>])")
+
+
+def _md_escape(text: str) -> str:
+    return _MD_SPECIAL.sub(r"\\\1", text)
+
+
+_NOTICES = {
+    "retracted": "GERİ ÇEKİLDİ / RETRACTED", "concern": "ENDİŞE BİLDİRİMİ / EXPRESSION OF CONCERN",
+    "corrected": "DÜZELTME YAYIMLANDI / CORRECTED",
+}
+
+
+def _integrity_note(src: dict) -> str:
+    """"" or e.g. "RETRACTED (https://doi.org/...)" for a source with a notice."""
+    raw = (src or {}).get("integrity")
+    try:
+        raw = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return ""
+    label = _NOTICES.get(raw.get("status") or "") if isinstance(raw, dict) else None
+    if not label:
+        return ""
+    url = re.sub(r"\s+", "%20", _s(raw.get("notice_url")))
+    return f"{label} ({url})" if url.startswith(("http://", "https://")) else label
+
+
+def _reference_markdown(src: dict) -> str:
+    text, link = _reference_parts(src)
+    note = _integrity_note(src)
+    # <...> keeps parentheses, underscores and a trailing dot inside the link.
+    if link.startswith(("http://", "https://")):
+        link = "<" + link.replace("<", "%3C").replace(">", "%3E") + ">"
     else:
-        url = _s(src.get("url")) or _s(src.get("pdf_url"))
-        if url:
-            parts.append(url)
-    line = " ".join(p for p in parts if p).strip()
-    return line or _s(src.get("canonical_id")) or "(untitled source)"
+        link = _md_escape(link)
+    return (f"**{_md_escape(note)}** " if note else "") + f"{_md_escape(text)} {link}".strip()
+
+
+def _reference_html(src: dict) -> str:
+    text, link = _reference_parts(src)
+    shown = _html.escape(link, quote=True)
+    if link.startswith(("http://", "https://")):
+        shown = f'<a href="{shown}">{shown}</a>'
+    note = _html.escape(_integrity_note(src))
+    return (f"<strong>{note}</strong> " if note else "") + f"{_html.escape(text)} {shown}".strip()
 
 
 # --------------------------------------------------------------------------- #
@@ -410,6 +465,34 @@ def _grounding_summary(report: Optional[dict]) -> str:
     return f"Kanıt / Grounding: {grounded}/{graded} ({pct}%)"
 
 
+_VERDICT_LABELS = {
+    "supported": "destekleniyor / supported", "partial": "kısmen / partly supported",
+    "unsupported": "desteklenmiyor / not supported", "unverifiable": "denetlenemedi / not checkable",
+}
+_SECOND_OPINION_HEADING = "İkinci görüş / Second opinion"
+
+
+def _second_opinion(review: Optional[dict]) -> tuple[str, list[str]]:
+    """(summary line, one line per disagreement) of a second opinion; ("", []) without one.
+
+    ``review`` is ``{"model", "checked", "agreed", "disagreed", "splits": [{"text",
+    "first", "second", "rationale"}]}``.
+    """
+    if not review or not review.get("checked"):
+        return "", []
+    summary = (
+        f"{_s(review.get('model'))}: {review['checked']} iddia denetlendi / claims checked, "
+        f"{review.get('agreed') or 0} aynı sonuç / same verdict, "
+        f"{review.get('disagreed') or 0} farklı sonuç / different verdict."
+    )
+    lines = []
+    for split in review.get("splits") or []:
+        first, second = (_VERDICT_LABELS.get(split[k], split[k]) for k in ("first", "second"))
+        reason = _s(split.get("rationale"))
+        lines.append(f"{_s(split.get('text'))} — {first} → {second}" + (f": {reason}" if reason else ""))
+    return summary, lines
+
+
 def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[int, dict]]:
     """Pair each source with its true citation number n, in [n] order.
 
@@ -421,6 +504,8 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
     """
     refs = report_references(report)
     if not refs:
+        if _s((report or {}).get("ref_ids")) == "[]":
+            return []  # the writer had no usable source, so there is nothing to list
         return list(enumerate(sources or [], 1))
     by_id: dict[Any, dict] = {}
     for s in sources or []:
@@ -435,12 +520,30 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
     return out
 
 
+_MARKERS = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()")
+_NOT_CITED = "metinde alıntılanmadı / not cited in the text"
+
+
+def _uncited(report: Optional[dict]) -> set[int]:
+    """Numbers of the sources that were offered to the writer but not cited.
+
+    They stay in the list with a remark: Markdown viewers count an ordered list
+    themselves, so a gap would shift every number after it. Empty for older reports,
+    whose numbers are only a guess.
+    """
+    text = _s((report or {}).get("markdown"))
+    cited = {int(n) for m in _MARKERS.finditer(text) for n in m.group(1).split(",")}
+    return set(range(1, len(report_references(report)) + 1)) - cited
+
+
 # --------------------------------------------------------------------------- #
 # Markdown report
 # --------------------------------------------------------------------------- #
 
-def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict) -> str:
-    """Project title + root query, the report markdown, then a references list.
+def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict,
+                       review: Optional[dict] = None) -> str:
+    """Project title + root query, the report markdown, a second opinion if there is one
+    (``review``, see ``_second_opinion``), then a references list.
 
     The references are numbered to match the inline [n] markers in the body when
     the report carries a [n]->source mapping (see ``_numbered_refs``).
@@ -450,9 +553,9 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
     title = _s(project.get("title")) or _s(project.get("root_query")) or "Advanced Web Search Report"
     root_query = _s(project.get("root_query"))
 
-    out: list[str] = [f"# {title}", ""]
+    out: list[str] = [f"# {_md_escape(' '.join(title.split()))}", ""]
     if root_query and root_query != title:
-        out.append(f"> {root_query}")
+        out.append("> " + _md_escape(root_query).replace("\n", "\n> "))
         out.append("")
 
     grounding = _grounding_summary(report)
@@ -465,12 +568,19 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
         out.append(body)
         out.append("")
 
+    opinion, splits = _second_opinion(review)
+    if opinion:
+        out += [f"## {_SECOND_OPINION_HEADING}", "", _md_escape(opinion), ""]
+        if splits:
+            out += [f"- {_md_escape(line)}" for line in splits] + [""]
+
     out.append("## Kaynaklar / References")
     out.append("")
     numbered = _numbered_refs(report, sources)
     if numbered:
+        uncited = _uncited(report)
         for n, s in numbered:
-            out.append(f"{n}. {_reference_line(s)}")
+            out.append(f"{n}. {_reference_markdown(s)}" + (f" _({_NOT_CITED})_" if n in uncited else ""))
     else:
         out.append("_—_")
     out.append("")
@@ -481,21 +591,29 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
 # HTML (print-friendly, self-contained)
 # --------------------------------------------------------------------------- #
 
-_INLINE_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
+# The URL may hold one level of parentheses: .../wiki/Mercury_(planet)
+_INLINE_LINK = re.compile(r"\[([^\]]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)")
+_STASHED = re.compile(r"\x00(\d+)\x00")
 _BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
 
 def _md_inline(text: str) -> str:
     """Escape HTML, then apply a tiny subset of inline markdown."""
-    esc = _html.escape(_s(text), quote=False)
-    esc = _INLINE_LINK.sub(
-        lambda m: f'<a href="{_html.escape(m.group(2), quote=True)}">{m.group(1)}</a>',
-        esc,
-    )
+    # Everything is escaped here once, quotes included, so a URL can go into an
+    # attribute as it is.
+    esc = _html.escape(_s(text).replace("\x00", ""), quote=True)
+    urls: list[str] = []
+
+    def _link(m: re.Match) -> str:
+        # Keep the URL away from the emphasis rules below: it may contain "*".
+        urls.append(m.group(2))
+        return f'<a href="\x00{len(urls) - 1}\x00">{m.group(1)}</a>'
+
+    esc = _INLINE_LINK.sub(_link, esc)
     esc = _BOLD.sub(r"<strong>\1</strong>", esc)
     esc = _ITALIC.sub(r"<em>\1</em>", esc)
-    return esc
+    return _STASHED.sub(lambda m: urls[int(m.group(1))], esc)
 
 
 _TABLE_SEP_CELL = re.compile(r"^:?-{1,}:?$")
@@ -677,11 +795,19 @@ table.aws-table tr:nth-child(even) td { background: #fafafa; }
 """.strip()
 
 
+# Its hash is in the page's Content-Security-Policy, see api/routes_export.py.
+PRINT_SCRIPT = (
+    "window.addEventListener('load',function(){"
+    "setTimeout(function(){window.print();},350);});"
+)
+
+
 def to_html(
     report: Optional[dict],
     sources: list[dict],
     project: dict,
     auto_print: bool = False,
+    review: Optional[dict] = None,
 ) -> str:
     """A self-contained, print-friendly HTML document (Ctrl+P -> PDF).
 
@@ -707,8 +833,11 @@ def to_html(
     if numbered:
         # `value="n"` pins each entry to its true citation number so the printed
         # list lines up with the inline [n] markers (and survives any skips).
+        uncited = _uncited(report)
         refs = "\n".join(
-            f'<li value="{n}">{_md_inline(_reference_line(s))}</li>' for n, s in numbered
+            f'<li value="{n}">{_reference_html(s)}'
+            + (f" <em>({_NOT_CITED})</em>" if n in uncited else "") + "</li>"
+            for n, s in numbered
         )
         refs_html = f"<ol>{refs}</ol>"
     else:
@@ -733,12 +862,15 @@ def to_html(
         if grounding_summary else ""
     )
 
-    auto_print_script = (
-        "<script>window.addEventListener('load',function(){"
-        "setTimeout(function(){window.print();},350);});</script>"
-        if auto_print
-        else ""
-    )
+    opinion, splits = _second_opinion(review)
+    opinion_html = (
+        f'<section>\n<h2>{_SECOND_OPINION_HEADING}</h2>\n<p>{_html.escape(opinion)}</p>\n'
+        + ("<ul>" + "".join(f"<li>{_html.escape(line)}</li>" for line in splits) + "</ul>\n"
+           if splits else "")
+        + "</section>"
+    ) if opinion else ""
+
+    auto_print_script = f"<script>{PRINT_SCRIPT}</script>" if auto_print else ""
 
     return f"""<!doctype html>
 <html lang="{_html.escape(doc_lang, quote=True)}">
@@ -759,6 +891,7 @@ def to_html(
 <article>
 {body_html}
 </article>
+{opinion_html}
 <section class="aws-refs">
 <h2>Kaynaklar / References</h2>
 {refs_html}

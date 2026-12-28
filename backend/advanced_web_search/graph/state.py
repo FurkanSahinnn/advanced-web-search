@@ -53,6 +53,8 @@ class ResearchState(TypedDict, total=False):
     bilingual: bool
     gap_min_sources: int
     query_variants: int
+    scope: dict[str, Any]           # models.schemas.ResearchScope ({} = no restriction)
+    second_opinion: dict[str, Any]  # {enabled, model}, see nodes/second_opinion.py
 
     # --- iterative-loop bookkeeping ---
     research_round: int
@@ -77,8 +79,8 @@ class ResearchState(TypedDict, total=False):
 
     # --- ranking ---
     ranked_sources: list[dict[str, Any]]   # kept sources with score breakdown
-    # True when the cross-encoder reranker degraded to identity mode this run, so
-    # the dominant relevance signal collapsed to provider order. Surfaced in the
+    # True when the cross-encoder reranker is unavailable this run, so the
+    # dominant relevance signal is only shared words. Surfaced in the
     # trace + the report quality scorecard so the quality drop isn't silent.
     reranker_degraded: bool
     # Per-subtopic absolute rerank confidence {str(subtopic_id): float in [0,1]},
@@ -101,7 +103,10 @@ class ResearchState(TypedDict, total=False):
     verifier_needs_evidence: bool          # route verifier -> researcher for re-research
     verifier_notes: list[dict[str, Any]]
 
+    dead_source_ids: list[int]             # cited pages that no longer exist
+
     # --- bookkeeping ---
+    llm_calls: Annotated[int, operator.add]  # counted against the preset's max_llm_calls
     errors: Annotated[list[str], _add]
 
 
@@ -127,6 +132,8 @@ def initial_state(
     bilingual: bool = True,
     gap_min_sources: int = 3,
     query_variants: int = 3,
+    scope: dict[str, Any] | None = None,
+    second_opinion: dict[str, Any] | None = None,
 ) -> ResearchState:
     return ResearchState(
         project_id=project_id,
@@ -149,6 +156,8 @@ def initial_state(
         bilingual=bilingual,
         gap_min_sources=gap_min_sources,
         query_variants=query_variants,
+        scope=scope or {},
+        second_opinion=second_opinion or {},
         research_round=0,
         researched_subtopic_ids=[],
         gap_subtopic_ids=[],
@@ -172,5 +181,7 @@ def initial_state(
         verifier_fatal=False,
         verifier_needs_evidence=False,
         verifier_notes=[],
+        dead_source_ids=[],
+        llm_calls=0,
         errors=[],
     )

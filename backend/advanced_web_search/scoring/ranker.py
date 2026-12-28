@@ -152,7 +152,7 @@ def _authority(src: dict) -> float:
     # web domain-trust
     if not host:
         return 0.5
-    if host.endswith(".gov") or host.endswith(".edu") or ".ac." in f".{host}":
+    if host.endswith((".gov", ".edu")) or ".ac." in f".{host}":
         return 0.9
     if host in _REPUTABLE_HOSTS:
         return _REPUTABLE_HOSTS[host]
@@ -354,17 +354,40 @@ def _why_kept(src: dict, comps: dict, etype: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Public entry point
+# Public entry points
 # --------------------------------------------------------------------------- #
+
+# What a notice does to a source's score. The source stays in the list, at the end of it:
+# dropping it silently would hide from the reader that it exists and was retracted.
+_INTEGRITY_FACTOR = {"retracted": 0.25, "concern": 0.6}
+# The user asked for a period and nobody knows whether this source belongs to it.
+_UNDATED_FACTOR = 0.8
+
+
+def penalize(breakdown: dict, status: Optional[str], undated: bool) -> None:
+    """Lower a score because of a publisher's notice or a missing date, and say why."""
+    factor = _INTEGRITY_FACTOR.get(status or "", 1.0) * (_UNDATED_FACTOR if undated else 1.0)
+    if factor == 1.0:
+        return
+    breakdown["final_score"] = round(float(breakdown.get("final_score") or 0) * factor, 4)
+    breakdown["match_score"] = round(breakdown["final_score"] * 100)
+    notes = {"integrity": status, "date": "unknown" if undated else None}
+    breakdown["detail"] = {
+        **(breakdown.get("detail") or {}), **{k: v for k, v in notes.items() if v},
+    }
+
 
 async def score_sources(
     query: str,
     sources: list[dict],
     weights: dict,
     keep_threshold: float,
+    *,
+    use_model: bool = True,
 ) -> list[dict]:
     """Score sources on five signals and return per-source ScoreBreakdown dicts.
 
+    ``use_model=False`` compares words instead of loading the reranker model.
     Never raises: any failure yields a neutral breakdown for that source.
     """
     if not sources:
@@ -390,7 +413,8 @@ async def score_sources(
         docs.append(doc)
 
     try:
-        raw_scores = await reranker.arerank(query or "", docs)
+        raw_scores = (await reranker.arerank(query or "", docs) if use_model
+                      else reranker.lexical_scores(query or "", docs))
     except Exception as exc:
         log.warning("rerank failed in score_sources: %s", exc)
         raw_scores = []

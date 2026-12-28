@@ -1,8 +1,7 @@
 import { forwardRef, type InputHTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
 
-export interface SliderProps
-  extends Omit<InputHTMLAttributes<HTMLInputElement>, "type"> {}
+export type SliderProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type">;
 
 // A styled range input. Accent color via accent-color (modern browsers).
 export const Slider = forwardRef<HTMLInputElement, SliderProps>(

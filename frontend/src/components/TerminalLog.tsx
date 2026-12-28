@@ -4,31 +4,27 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from "react";
 import { ArrowDown, Copy, Check, Trash2 } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
 import type { RunStatus } from "../lib/sse";
-import { useLang } from "../lib/i18n";
+import { eventText } from "../lib/events";
+import { useLang, type T } from "../lib/i18n";
+import { toast } from "./ui/toast";
 import { cn } from "../lib/cn";
 
 /** Cap on lines kept in the DOM. Older lines are dropped (counter shown). */
 const MAX_LINES = 2000;
 
+const ICON_BUTTON =
+  "tap inline-flex h-7 w-7 items-center justify-center rounded text-zinc-300 hover:bg-white/10 hover:text-white";
+
 interface TermLine {
   key: number;
-  ts: string; // HH:MM:SS
   tag: string;
   text: string;
   colorClass: string;
-}
-
-function pad(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
-
-function stampNow(): string {
-  const d = new Date();
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /**
@@ -38,121 +34,101 @@ function stampNow(): string {
 function formatEvent(
   ev: ResearchEvent,
   firstTokenSeen: boolean,
+  t: T,
 ): { tag: string; text: string; colorClass: string } | null {
-  const msg =
-    (typeof ev.message === "string" && ev.message) ||
-    (typeof ev.data?.message === "string" ? (ev.data.message as string) : "");
+  const text = eventText(ev, t);
 
   switch (ev.type) {
     case "node_started":
       return {
         tag: ev.node ?? "node",
-        text: msg || "started",
+        text,
         colorClass: "text-cyan-300 font-semibold",
       };
     case "node_finished":
       return {
         tag: ev.node ?? "node",
-        text: msg || "done",
+        text,
         colorClass: "text-cyan-400 font-semibold",
       };
     case "run_started":
-      return { tag: "run", text: "run started", colorClass: "text-cyan-300 font-semibold" };
+      return { tag: "run", text, colorClass: "text-cyan-300 font-semibold" };
     case "plan":
-    case "subtopic": {
-      const st = ev.data?.subtopic as { question?: string } | undefined;
-      const text = msg || st?.question || ev.type;
+    case "subtopic":
       return { tag: ev.type, text, colorClass: "text-blue-300" };
-    }
     case "awaiting_approval":
-      return {
-        tag: "approval",
-        text: msg || "awaiting plan approval",
-        colorClass: "text-blue-300",
-      };
-    case "source_found": {
-      const src = ev.data?.source as
-        | { provider?: string; title?: string }
-        | undefined;
-      const text =
-        msg ||
-        (src
-          ? `+ ${src.provider ?? "?"}: ${src.title ?? "(untitled)"}`
-          : "source found");
+      return { tag: "approval", text, colorClass: "text-blue-300" };
+    case "source_found":
       return { tag: "source", text, colorClass: "text-emerald-400" };
-    }
-    case "source_scored": {
-      const kept = ev.data?.kept as boolean | undefined;
-      const sid = ev.data?.source_id;
-      const text = msg || `scored #${sid ?? "?"}${kept ? " (kept)" : " (dropped)"}`;
-      return { tag: "score", text, colorClass: "text-zinc-500" };
-    }
+    case "source_scored":
+      return { tag: "score", text, colorClass: "text-zinc-400" };
     case "claim":
-      return { tag: "claim", text: msg || "claim", colorClass: "text-fuchsia-400" };
-    case "citation_verified": {
-      const verified = ev.data?.verified as boolean | undefined;
-      const dead = ev.data?.dead_link as boolean | undefined;
-      const text =
-        msg ||
-        `citation source #${ev.data?.source_id ?? "?"} -> ${
-          verified ? "ok" : dead ? "dead" : "?"
-        }`;
+      return { tag: "claim", text, colorClass: "text-fuchsia-400" };
+    case "citation_verified":
       return {
         tag: "cite",
         text,
-        colorClass: verified ? "text-fuchsia-400" : "text-red-400",
+        colorClass: ev.data?.verified ? "text-fuchsia-400" : "text-red-400",
       };
-    }
+    case "second_opinion_started":
+    case "claim_review":
+    case "second_opinion_finished":
+      return {
+        tag: "opinion",
+        text,
+        colorClass: ev.data?.error ? "text-red-400" : "text-fuchsia-400",
+      };
     case "report":
       return {
         tag: "report",
-        text: msg || "report ready",
+        text,
         colorClass: "text-green-400 font-semibold",
       };
-    case "run_finished": {
-      const s = (ev.data?.status as string) ?? "finished";
+    case "run_paused":
+    case "llm_warning":
+      return {
+        tag: ev.type === "run_paused" ? "run" : "model",
+        text: [text, ev.data?.message].filter(Boolean).join(" · "),
+        colorClass: "text-amber-400",
+      };
+    case "run_finished":
       return {
         tag: "run",
-        text: msg || `run ${s}`,
+        text,
         colorClass:
-          s === "error"
+          ev.data?.status === "error"
             ? "text-red-400 font-bold"
             : "text-green-400 font-semibold",
       };
-    }
     case "error":
-      return {
-        tag: "error",
-        text: msg || "error",
-        colorClass: "text-red-400 font-bold",
-      };
+      return { tag: "error", text, colorClass: "text-red-400 font-bold" };
     case "token":
       // Never render per token: surface a single "writing report" line on the
       // very first token, then skip the rest.
       if (firstTokenSeen) return null;
       return {
         tag: "synth",
-        text: "writing report…",
+        text: t("event.writingReport"),
         colorClass: "text-zinc-400",
       };
     case "log": {
-      const m = msg || "";
-      const trimmed = m.trim();
+      // The colour follows the raw line, whatever language is shown.
+      const m = ev.message || (ev.data?.message as string | undefined) || "";
       // Request-style lines: GET / verify / fulltext / snowball.
-      if (/^(GET|verify|fulltext|snowball)\b/.test(trimmed)) {
+      if (/^(GET|verify|fulltext|snowball)\b/.test(m.trim())) {
         let colorClass = "text-teal-300"; // request (teal) default
         if (/\b(dead|failed|skip\/failed)\b/i.test(m)) colorClass = "text-red-400";
         else if (/\bskip\b/i.test(m)) colorClass = "text-amber-400";
-        return { tag: "req", text: m, colorClass };
+        return { tag: "req", text, colorClass };
       }
       // Result continuation lines from the researcher (indented).
       if (/^\s+(ok\b|skip\/failed\b|\+)/.test(m)) {
         let colorClass = "text-teal-300";
         if (/skip\/failed/i.test(m)) colorClass = "text-amber-400";
         else if (/^\s+\+/.test(m)) colorClass = "text-emerald-400";
-        return { tag: "req", text: m, colorClass };
+        return { tag: "req", text, colorClass };
       }
-      return { tag: ev.node ?? "log", text: m, colorClass: "text-zinc-400" };
+      return { tag: ev.node ?? "log", text, colorClass: "text-zinc-400" };
     }
     default:
       return null;
@@ -163,10 +139,12 @@ export function TerminalLog({
   events,
   status,
   className,
+  style,
 }: {
   events: ResearchEvent[];
   status: RunStatus;
   className?: string;
+  style?: CSSProperties;
 }) {
   const { t } = useLang();
 
@@ -177,27 +155,22 @@ export function TerminalLog({
   const [copied, setCopied] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // Stable arrival timestamps keyed by event index (events only ever append).
-  const tsRef = useRef<string[]>([]);
 
-  // Fold events -> lines. Timestamps are stamped at arrival order (events lack
-  // a real ts), memoized so they stay stable as the array grows.
+  // No times: events do not carry one, and a replayed run arrives all at once.
   const allLines = useMemo<TermLine[]>(() => {
     const out: TermLine[] = [];
     let tokenSeen = false;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      if (tsRef.current[i] == null) tsRef.current[i] = stampNow();
 
       const isToken = ev.type === "token";
       const firstTokenSeen = isToken && tokenSeen;
-      const desc = formatEvent(ev, firstTokenSeen);
+      const desc = formatEvent(ev, firstTokenSeen, t);
       if (isToken) tokenSeen = true;
       if (!desc) continue;
 
       out.push({
         key: i,
-        ts: tsRef.current[i],
         tag: desc.tag,
         text: desc.text,
         colorClass: desc.colorClass,
@@ -205,7 +178,7 @@ export function TerminalLog({
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events.length]);
+  }, [events.length, t]);
 
   // Apply the local "clear" baseline + cap to the last MAX_LINES.
   const visibleAll = useMemo(
@@ -247,69 +220,48 @@ export function TerminalLog({
 
   const copyAll = useCallback(() => {
     const text = visibleAll
-      .map((l) => `${l.ts} [${l.tag}] ${l.text}`)
+      .map((l) => `[${l.tag}] ${l.text}`)
       .join("\n");
-    try {
-      void navigator.clipboard?.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    } catch {
-      /* ignore */
-    }
-  }, [visibleAll]);
+    navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      },
+      () => toast({ tone: "danger", text: t("common.copyFailed") }),
+    );
+  }, [visibleAll, t]);
 
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-col overflow-hidden bg-[#0a0b0e] font-mono text-[12px] leading-relaxed text-zinc-300",
+        "relative flex min-h-0 flex-col overflow-hidden bg-[#0a0b0e] font-mono text-[12px] leading-relaxed text-zinc-300",
         className,
       )}
+      style={style}
     >
-      {/* Fake terminal header bar */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-white/10 bg-[#15171c] px-3 py-1.5">
-        <span className="flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-full bg-[#ff5f56]" />
-          <span className="h-3 w-3 rounded-full bg-[#ffbd2e]" />
-          <span className="h-3 w-3 rounded-full bg-[#27c93f]" />
-        </span>
-        <span className="ml-1 truncate text-[11px] text-zinc-400">
-          {t("terminal.title")}
-        </span>
-        {isLive && (
-          <span className="ml-1 inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-        )}
-
-        <div className="ml-auto flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setAutoScroll((v) => !v)}
-            title={t("terminal.autoscroll")}
-            className={cn(
-              "rounded px-2 py-0.5 text-[10px] uppercase tracking-wide transition-colors",
-              autoScroll
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "text-zinc-500 hover:text-zinc-300",
-            )}
-          >
-            {t("terminal.autoscroll")}
-          </button>
-          <button
-            type="button"
-            onClick={copyAll}
-            title={t("terminal.copy")}
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-          >
-            {copied ? <Check size={13} /> : <Copy size={13} />}
-          </button>
-          <button
-            type="button"
-            onClick={clear}
-            title={t("terminal.clear")}
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
+      <div className="absolute right-3 top-1.5 z-10 flex items-center gap-1 rounded-md bg-[#0a0b0e]">
+        <button
+          type="button"
+          onClick={copyAll}
+          aria-label={t("terminal.copy")}
+          title={t("terminal.copy")}
+          className={ICON_BUTTON}
+        >
+          {copied ? (
+            <Check size={14} aria-hidden />
+          ) : (
+            <Copy size={14} aria-hidden />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={clear}
+          aria-label={t("terminal.clear")}
+          title={t("terminal.clear")}
+          className={ICON_BUTTON}
+        >
+          <Trash2 size={14} aria-hidden />
+        </button>
       </div>
 
       {/* Log body */}
@@ -317,16 +269,20 @@ export function TerminalLog({
         <div
           ref={scrollRef}
           onScroll={onScroll}
-          className="terminal-scanlines h-full overflow-y-auto px-3 py-2 scrollbar-thin"
+          role="log"
+          aria-live="off"
+          aria-label={t("research.console")}
+          tabIndex={0}
+          className="scrollbar-thin h-full overflow-y-auto px-3 py-2 focus-visible:-outline-offset-2"
         >
           {hiddenCount > 0 && (
-            <div className="mb-1 select-none text-[11px] italic text-zinc-600">
+            <div className="mb-1 select-none text-[11px] italic text-zinc-400">
               … {hiddenCount} {t("terminal.earlierLines")}
             </div>
           )}
           {lines.length === 0 ? (
-            <div className="select-none text-zinc-600">
-              <span className="text-emerald-400">$</span> {t("trace.waiting")}
+            <div className="select-none text-zinc-400">
+              {t("trace.waiting")}
             </div>
           ) : (
             lines.map((l, idx) => {
@@ -334,16 +290,9 @@ export function TerminalLog({
               return (
                 <div
                   key={l.key}
-                  className="flex gap-2 whitespace-pre-wrap break-words"
+                  className="flex gap-2 whitespace-pre-wrap [overflow-wrap:anywhere]"
                 >
-                  <span className="shrink-0 select-none text-zinc-600">
-                    {l.ts}
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0 select-none text-zinc-500",
-                    )}
-                  >
+                  <span className="shrink-0 select-none text-zinc-400">
                     [{l.tag}]
                   </span>
                   <span className={cn("min-w-0", l.colorClass)}>
@@ -365,7 +314,7 @@ export function TerminalLog({
           <button
             type="button"
             onClick={jumpToBottom}
-            className="absolute bottom-3 right-4 flex items-center gap-1 rounded-full border border-white/15 bg-[#15171c] px-3 py-1 text-[11px] text-zinc-200 shadow-lg hover:bg-[#1d2026]"
+            className="tap absolute bottom-3 right-4 flex items-center gap-1 rounded-full border border-white/15 bg-[#15171c] px-3 py-1 text-[11px] text-zinc-200 shadow-lg hover:bg-[#1d2026]"
           >
             <ArrowDown size={12} /> {t("terminal.jumpToBottom")}
           </button>

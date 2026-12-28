@@ -14,9 +14,10 @@ import json
 from typing import Any
 
 from ....db import repositories
+from ....llm.errors import reraise_blocking
 from ....llm.provider import chat_json
 from ....utils.text import truncate
-from ...events import emit
+from ...events import emit, warn_llm
 
 
 def _coerce_comparison(raw: Any) -> dict:
@@ -51,7 +52,8 @@ async def comparator(state: dict) -> dict:
     top = cards[: min(5, len(cards))]
     lines = [
         f"- {c.get('full_name')} ({c.get('stars')}★, {c.get('language') or 'n/a'}): "
-        f"{truncate(c.get('ai_summary') or c.get('description') or '', 200)}"
+        + truncate(" ".join(str(c.get(k)) for k in (
+            "ai_summary", "ai_how", "ai_maturity") if c.get(k)) or c.get("description") or "", 600)
         for c in top
     ]
     system = (
@@ -73,6 +75,8 @@ async def comparator(state: dict) -> dict:
             {"role": "user", "content": user},
         ])
     except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="comparator")
         errors.append(f"comparator: chat_json failed: {exc}")
         raw = None
 

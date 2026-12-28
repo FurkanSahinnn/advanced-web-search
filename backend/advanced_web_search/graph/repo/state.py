@@ -11,7 +11,8 @@ Every node:
   * reads what it needs and returns ONLY the keys it changes,
   * emits frames via ``graph/events.py`` ``emit(...)`` (search_id in the run_id slot),
   * persists durable artifacts through ``db.repositories`` (SQLite is the truth),
-  * never raises (failures append to ``errors`` and degrade).
+  * never raises except for a blocking ``LLMError``, which ends the run (other
+    failures append to ``errors`` and degrade).
 """
 
 from __future__ import annotations
