@@ -12,9 +12,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
-from .database import get_conn, run_in_tx, tx
+from .database import get_conn, run_in_tx, tx, vec_available
 
 
 def _row(r: sqlite3.Row | None) -> Optional[dict]:
@@ -40,14 +40,30 @@ def create_project(title: str, root_query: str, language: str = "auto",
         return int(cur.lastrowid)
 
 
+# A project is as far along as its latest run. Deriving it here means the two can
+# never disagree.
+_PROJECT_SELECT = """
+    SELECT p.*, COALESCE(
+        (SELECT r.status FROM runs r WHERE r.project_id=p.id ORDER BY r.id DESC LIMIT 1),
+        p.status) AS run_status
+    FROM projects p"""
+
+
+def _project_row(r: sqlite3.Row) -> dict:
+    row = dict(r)
+    row["status"] = row.pop("run_status")
+    return row
+
+
 def get_project(project_id: int) -> Optional[dict]:
-    return _row(get_conn().execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone())
+    row = get_conn().execute(f"{_PROJECT_SELECT} WHERE p.id=?", (project_id,)).fetchone()
+    return _project_row(row) if row is not None else None
 
 
 def list_projects(limit: int = 100) -> list[dict]:
-    return _rows(get_conn().execute(
-        "SELECT * FROM projects ORDER BY created_at DESC LIMIT ?", (limit,)
-    ).fetchall())
+    return [_project_row(r) for r in get_conn().execute(
+        f"{_PROJECT_SELECT} ORDER BY p.created_at DESC, p.id DESC LIMIT ?", (limit,)
+    ).fetchall()]
 
 
 def set_project_status(project_id: int, status: str) -> None:
@@ -59,23 +75,94 @@ def set_project_status(project_id: int, status: str) -> None:
 
 
 def delete_project(project_id: int) -> None:
+    """Delete a project with everything its runs produced.
+
+    Relational rows cascade; checkpoints and vectors live in tables without
+    foreign keys. Stop the project's runs first (``graph.runner.delete_project``).
+    """
+    runs = _rows(get_conn().execute(
+        "SELECT id, thread_id FROM runs WHERE project_id=?", (project_id,)
+    ).fetchall())
+    delete_run_vectors([r["id"] for r in runs])
+    delete_checkpoints([r["thread_id"] for r in runs])
     with tx() as c:
         c.execute("DELETE FROM projects WHERE id=?", (project_id,))
+
+
+def delete_run_vectors(run_ids: list[int]) -> None:
+    """Remove the runs' rows from the vector index (before their chunks go)."""
+    if not run_ids or not vec_available():
+        return
+    from ..retrieval import vector_store  # it imports this module
+
+    drop = getattr(vector_store, "delete_run_vectors", None)
+    if drop is not None:
+        drop(run_ids)
+        return
+    marks = ",".join("?" for _ in run_ids)
+    ids = [(r["id"],) for r in get_conn().execute(
+        f"SELECT c.id FROM chunks c JOIN sources s ON s.id=c.source_id WHERE s.run_id IN ({marks})",
+        tuple(run_ids),
+    ).fetchall()]
+    with tx() as c:
+        c.executemany("DELETE FROM vec_chunks WHERE chunk_id=?", ids)
+
+
+# LangGraph's own tables; they exist once the first research run was started.
+_CHECKPOINT_TABLES = ("checkpoints", "writes")
+
+
+def _checkpoint_tables() -> list[str]:
+    return [r["name"] for r in get_conn().execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?)", _CHECKPOINT_TABLES
+    ).fetchall()]
+
+
+def delete_checkpoints(thread_ids: list[str]) -> None:
+    """Drop the saved graph states of runs that will not continue."""
+    tables = _checkpoint_tables() if thread_ids else []
+    if not tables:
+        return
+
+    def _do(c: sqlite3.Connection) -> None:
+        for table in tables:
+            c.executemany(f"DELETE FROM {table} WHERE thread_id=?", [(t,) for t in thread_ids])
+
+    run_in_tx(_do)
+
+
+def purge_checkpoints() -> None:
+    """Drop the states of deleted and finished runs that earlier versions kept."""
+    tables = _checkpoint_tables()
+    if not tables:
+        return
+
+    def _do(c: sqlite3.Connection) -> None:
+        for table in tables:
+            c.execute(
+                f"DELETE FROM {table} WHERE thread_id NOT IN "
+                "(SELECT thread_id FROM runs WHERE status NOT IN ('done','cancelled'))"
+            )
+
+    run_in_tx(_do)
 
 
 # --------------------------------------------------------------------------- #
 # Runs
 # --------------------------------------------------------------------------- #
 
-def create_run(project_id: int) -> dict:
+def create_run(project_id: int, config: Optional[dict] = None) -> dict:
+    """A run waiting to be started. ``config`` holds its own settings; without
+    one the runner fills it from the current settings when the run starts."""
     thread_id = uuid.uuid4().hex
+    cfg = json.dumps(config, ensure_ascii=False) if config is not None else None
     with tx() as c:
         cur = c.execute(
-            "INSERT INTO runs(project_id, thread_id, status) VALUES(?,?, 'running')",
-            (project_id, thread_id),
+            "INSERT INTO runs(project_id, thread_id, status, config) VALUES(?,?, 'created', ?)",
+            (project_id, thread_id, cfg),
         )
         run_id = int(cur.lastrowid)
-    return {"id": run_id, "project_id": project_id, "thread_id": thread_id, "status": "running"}
+    return {"id": run_id, "project_id": project_id, "thread_id": thread_id, "status": "created"}
 
 
 def get_run(run_id: int) -> Optional[dict]:
@@ -93,22 +180,169 @@ def latest_run_for_project(project_id: int) -> Optional[dict]:
 
 
 def set_run_status(run_id: int, status: str, error: Optional[str] = None) -> None:
-    finished = status in ("done", "error", "cancelled")
-    with tx() as c:
-        c.execute(
-            "UPDATE runs SET status=?, error=?, finished_at=CASE WHEN ? THEN datetime('now') ELSE finished_at END WHERE id=?",
-            (status, error, finished, run_id),
+    """Set the status, except that a cancelled run stays cancelled."""
+    transition_run(run_id, status, error=error)
+
+
+def transition_run(run_id: int, to: str, *, allowed: Iterable[str] = (),
+                   error: Optional[str] = None, pause: Optional[dict] = None,
+                   **columns: Optional[str]) -> bool:
+    """Move a run to another state if it is in one of the ``allowed`` ones.
+
+    Check and update are one statement, so of two concurrent requests only one
+    wins. ``pause`` is a ``run_paused`` payload. ``columns`` may set ``config``
+    and ``decision`` along with it. Returns whether the run was moved.
+    """
+    allowed = tuple(allowed)
+    unknown = set(columns) - {"config", "decision"}
+    if unknown:
+        raise ValueError(f"unknown columns: {unknown}")
+    pause = pause or {}
+    sets = {
+        "status": to, "error": error,
+        "pause_reason": pause.get("reason"), "pause_message": pause.get("message"),
+        "pause_provider": pause.get("provider"), "resume_at": pause.get("resume_at"),
+        **columns,
+    }
+    finished = "datetime('now')" if to in ("done", "error", "cancelled") else "NULL"
+    where = (f"status IN ({','.join('?' for _ in allowed)})" if allowed
+             else "status<>'cancelled'")
+
+    def _do(c: sqlite3.Connection) -> bool:
+        cur = c.execute(
+            f"UPDATE runs SET {', '.join(f'{k}=?' for k in sets)}, finished_at={finished} "
+            f"WHERE id=? AND {where}",
+            (*sets.values(), run_id, *allowed),
         )
+        if cur.rowcount:
+            c.execute(
+                "UPDATE projects SET updated_at=datetime('now') "
+                "WHERE id=(SELECT project_id FROM runs WHERE id=?)", (run_id,),
+            )
+        return bool(cur.rowcount)
+
+    return run_in_tx(_do)
+
+
+def set_run_config(run_id: int, config: dict) -> None:
+    with tx() as c:
+        c.execute("UPDATE runs SET config=? WHERE id=?",
+                  (json.dumps(config, ensure_ascii=False), run_id))
+
+
+def run_ids_with_status(statuses: Iterable[str], *, repo: bool = False) -> list[int]:
+    statuses = tuple(statuses)
+    table = "repo_searches" if repo else "runs"
+    marks = ",".join("?" for _ in statuses)
+    return [int(r["id"]) for r in get_conn().execute(
+        f"SELECT id FROM {table} WHERE status IN ({marks}) ORDER BY id", statuses
+    ).fetchall()]
+
+
+def run_ids_of_project(project_id: int) -> list[int]:
+    return [int(r["id"]) for r in get_conn().execute(
+        "SELECT id FROM runs WHERE project_id=? ORDER BY id", (project_id,)
+    ).fetchall()]
+
+
+# --------------------------------------------------------------------------- #
+# Run events (the log behind the SSE stream)
+# --------------------------------------------------------------------------- #
+
+# kind -> (table, id column). The names are constants, never user input.
+_EVENT_TABLES = {"run": ("run_events", "run_id"), "repo": ("repo_events", "search_id")}
+# How a pass over the graph ended. Continuing the run makes these obsolete.
+_END_EVENTS = ("run_paused", "awaiting_approval", "error", "run_finished", "repo_finished")
+
+
+def append_events(kind: str, owner_id: int, frames: list[dict]) -> int:
+    """Store frames under the next sequence numbers; returns the last one.
+
+    Also drops what the new frames make obsolete, in the same transaction: the
+    numbers continue from the highest stored one, so that row may only go once
+    a higher one exists.
+    """
+    table, col = _EVENT_TABLES[kind]
+
+    def _do(c: sqlite3.Connection) -> int:
+        seq = int(c.execute(
+            f"SELECT COALESCE(MAX(seq),0) AS m FROM {table} WHERE {col}=?", (owner_id,)
+        ).fetchone()["m"])
+        for frame in frames:
+            seq += 1
+            _drop_obsolete_events(c, table, col, owner_id, frame)
+            c.execute(
+                f"INSERT INTO {table}({col}, seq, type, payload) VALUES(?,?,?,?)",
+                (owner_id, seq, frame["type"],
+                 json.dumps({**frame, "seq": seq}, ensure_ascii=False, default=str)),
+            )
+        return seq
+
+    return run_in_tx(_do)
+
+
+def _drop_obsolete_events(c: Any, table: str, col: str, owner_id: int, frame: dict) -> None:
+    def drop(where: str, *params: Any) -> None:
+        c.execute(f"DELETE FROM {table} WHERE {col}=? AND {where}", (owner_id, *params))
+
+    data = frame.get("data") or {}
+    goes_on = frame["type"] == "run_started" or data.get("status") == "queued"
+    if goes_on and table == "repo_events":
+        drop("1")  # a repo search has no saved state: running it again starts over
+    elif goes_on:
+        drop(f"type IN ({','.join('?' for _ in _END_EVENTS)})", *_END_EVENTS)
+    elif frame["type"] == "report_reset":
+        drop("type='token' AND json_extract(payload,'$.data.language') IS ?", data.get("language"))
+    elif frame["type"] == "report":
+        lang = (data.get("report") or {}).get("language")
+        drop("type='token' AND json_extract(payload,'$.data.language') IS ?", lang)
+        drop("type='report' AND json_extract(payload,'$.data.report.language') IS ?", lang)
+    elif frame["type"] == "run_finished":
+        drop("type='token'")
+        # Every ranking pass scores all sources again; only the last one counts.
+        drop(f"""type='source_scored' AND seq NOT IN (
+                 SELECT MAX(seq) FROM {table} WHERE {col}=? AND type='source_scored'
+                 GROUP BY json_extract(payload,'$.data.source_id'))""", owner_id)
+
+
+def read_events(kind: str, owner_id: int, after: int = 0, limit: int = 500) -> list[dict]:
+    """Events with a higher seq than ``after``: ``[{seq, type, payload}]``."""
+    table, col = _EVENT_TABLES[kind]
+    return _rows(get_conn().execute(
+        f"SELECT seq, type, payload FROM {table} WHERE {col}=? AND seq>? ORDER BY seq LIMIT ?",
+        (owner_id, after, limit),
+    ).fetchall())
+
+
+def last_event(kind: str, owner_id: int) -> Optional[dict]:
+    table, col = _EVENT_TABLES[kind]
+    return _row(get_conn().execute(
+        f"SELECT seq, type, payload FROM {table} WHERE {col}=? ORDER BY seq DESC LIMIT 1", (owner_id,)
+    ).fetchone())
+
+
+def was_started(run_id: int) -> bool:
+    """Whether the run has been worked on before (as far as the event log knows)."""
+    return get_conn().execute(
+        "SELECT 1 FROM run_events WHERE run_id=? AND type='run_started' LIMIT 1", (run_id,)
+    ).fetchone() is not None
+
+
+def unfinished_report_languages(run_id: int) -> list[str]:
+    """Languages with streamed report text that never became a report."""
+    return [r["lang"] for r in get_conn().execute(
+        "SELECT DISTINCT json_extract(payload,'$.data.language') AS lang "
+        "FROM run_events WHERE run_id=? AND type='token'", (run_id,)
+    ).fetchall()]
+
+
+# --------------------------------------------------------------------------- #
+# Run cost
+# --------------------------------------------------------------------------- #
 
 
 def add_run_cost(run_id: int, cost: dict) -> None:
-    """Accumulate one stream pass's LLM token/cost totals onto the run.
-
-    Additive (COALESCE + add) so a HITL run that streams in two passes — the
-    paused planner/moderator pass, then the post-approval pass — ends with the
-    full run total rather than just the last pass. Best-effort; missing keys
-    default to 0.
-    """
+    """Add LLM token/cost usage to the run's totals (missing keys count as 0)."""
     if not isinstance(cost, dict):
         return
     ti = int(cost.get("prompt_tokens", 0) or 0)
@@ -138,7 +372,8 @@ def checkpoint_wal() -> None:
     fatal, never raises.
     """
     try:
-        get_conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # Not waiting for the checkpointer, for the reason given in tx().
+        get_conn().without_waiting("PRAGMA wal_checkpoint(TRUNCATE)")
     except Exception:
         pass
 
@@ -207,6 +442,22 @@ def add_subtopics(project_id: int, nodes: list[dict]) -> list[dict]:
         return out
 
     return run_in_tx(_do)
+
+
+def keep_only_subtopics(project_id: int, ids: set[int]) -> None:
+    """Delete the subtopics that are not in ``ids``.
+
+    A gap analysis that was interrupted after adding follow-up questions runs
+    again and adds them once more; the run's saved state knows which rows count.
+    Does nothing when none of ``ids`` exists (the state is not about these rows).
+    """
+    def _do(c: sqlite3.Connection) -> None:
+        present = {int(r["id"]) for r in c.execute(
+            "SELECT id FROM subtopics WHERE project_id=?", (project_id,)).fetchall()}
+        if present & ids:
+            c.executemany("DELETE FROM subtopics WHERE id=?", [(i,) for i in present - ids])
+
+    run_in_tx(_do)
 
 
 def get_subtopics(project_id: int) -> list[dict]:
@@ -413,9 +664,11 @@ def save_report(run_id: int, markdown: str, *, language: str = "en", ord: int = 
     # clients/exports can resolve inline citation markers exactly. None for older
     # callers/runs that didn't compute it. `disagreements` is the conflict
     # counterpart to `consensus_summary` (both free text, may be empty).
+    # Replaces the run's previous report in that language.
     refs_json = json.dumps(ref_ids, ensure_ascii=False) if ref_ids is not None else None
 
     def _do(c: sqlite3.Connection) -> int:
+        c.execute("DELETE FROM reports WHERE run_id=? AND language=?", (run_id, language))
         cur = c.execute(
             """INSERT INTO reports(run_id, markdown, language, ord, consensus_summary,
                                    disagreements, comprehensiveness, certainty, ref_ids)
@@ -488,6 +741,14 @@ def get_reports(run_id: int) -> list[dict]:
 def add_run_query(run_id: int, subtopic_id: Optional[int], research_round: int,
                   query: str, hits: int = 0) -> int:
     def _do(c: sqlite3.Connection) -> int:
+        # The same query in the same round means the step was repeated.
+        seen = c.execute(
+            "SELECT id FROM run_queries WHERE run_id=? AND subtopic_id IS ? AND round=? AND query=?",
+            (run_id, subtopic_id, int(research_round), query),
+        ).fetchone()
+        if seen:
+            c.execute("UPDATE run_queries SET hits=? WHERE id=?", (int(hits), seen["id"]))
+            return int(seen["id"])
         cur = c.execute(
             "INSERT INTO run_queries(run_id, subtopic_id, round, query, hits) VALUES(?,?,?,?,?)",
             (run_id, subtopic_id, int(research_round), query, int(hits)),
@@ -533,14 +794,15 @@ def get_run_asks(run_id: int) -> list[dict]:
 
 def create_repo_search(*, mode: str = "search", query: Optional[str] = None,
                        intent: Optional[str] = None, filters: Optional[dict] = None,
-                       ui_language: str = "tr") -> int:
+                       ui_language: str = "tr", config: Optional[dict] = None) -> int:
     filters_json = json.dumps(filters, ensure_ascii=False) if filters is not None else None
+    config_json = json.dumps(config, ensure_ascii=False) if config is not None else None
 
     def _do(c: sqlite3.Connection) -> int:
         cur = c.execute(
-            """INSERT INTO repo_searches(mode, query, intent, filters, ui_language, status)
-               VALUES(?,?,?,?,?, 'created')""",
-            (mode, query, intent, filters_json, ui_language),
+            """INSERT INTO repo_searches(mode, query, intent, filters, ui_language, status, config)
+               VALUES(?,?,?,?,?, 'created', ?)""",
+            (mode, query, intent, filters_json, ui_language, config_json),
         )
         return int(cur.lastrowid)
 
@@ -568,11 +830,20 @@ def list_repo_searches(limit: int = 100) -> list[dict]:
 
 
 def set_repo_search_status(search_id: int, status: str, error: Optional[str] = None) -> None:
-    with tx() as c:
-        c.execute(
-            "UPDATE repo_searches SET status=?, error=COALESCE(?, error) WHERE id=?",
-            (status, error, search_id),
-        )
+    """Set the status, except that a cancelled search stays cancelled."""
+    transition_repo_search(search_id, status, error=error)
+
+
+def transition_repo_search(search_id: int, to: str, *, allowed: Iterable[str] = (),
+                           error: Optional[str] = None, config: Optional[str] = None) -> bool:
+    """Move a search to another state if it is in an ``allowed`` one (see transition_run)."""
+    allowed = tuple(allowed)
+    where = (f"status IN ({','.join('?' for _ in allowed)})" if allowed
+             else "status<>'cancelled'")
+    return run_in_tx(lambda c: bool(c.execute(
+        f"UPDATE repo_searches SET status=?, error=?, config=COALESCE(?, config) WHERE id=? AND {where}",
+        (to, error, config, search_id, *allowed),
+    ).rowcount))
 
 
 def update_repo_search(search_id: int, *, intent: Optional[str] = None,
@@ -594,7 +865,7 @@ def update_repo_search(search_id: int, *, intent: Optional[str] = None,
 
 
 def add_repo_search_cost(search_id: int, cost: dict) -> None:
-    """Accumulate one stream pass's LLM token/cost totals onto the search."""
+    """Add LLM token/cost usage to the search's totals."""
     if not isinstance(cost, dict):
         return
     ti = int(cost.get("prompt_tokens", 0) or 0)
@@ -607,21 +878,6 @@ def add_repo_search_cost(search_id: int, cost: dict) -> None:
             "tokens_out=COALESCE(tokens_out,0)+?, cost_usd=COALESCE(cost_usd,0)+?, "
             "llm_calls=COALESCE(llm_calls,0)+? WHERE id=?",
             (ti, to, usd, calls, search_id),
-        )
-
-
-def reset_repo_search_cost(search_id: int) -> None:
-    """Zero a search's cost columns before a (re)run.
-
-    Unlike a HITL research run, a repo search is single-pass: a reconnect that
-    re-runs the loopless graph from START must NOT double-count the prior pass's
-    tokens/cost, so the runner resets to 0 first and ``add_repo_search_cost``
-    accumulates from there.
-    """
-    with tx() as c:
-        c.execute(
-            "UPDATE repo_searches SET tokens_in=0, tokens_out=0, cost_usd=0, llm_calls=0 WHERE id=?",
-            (search_id,),
         )
 
 
@@ -640,9 +896,7 @@ def delete_repo_search(search_id: int) -> None:
         ).fetchone())
         project_id = (rr or {}).get("project_id")
         if project_id:
-            # Cascades runs -> sources -> chunks (FK ON DELETE CASCADE).
-            with tx() as c:
-                c.execute("DELETE FROM projects WHERE id=?", (project_id,))
+            delete_project(project_id)
     with tx() as c:
         c.execute("DELETE FROM app_settings WHERE key=?", (f"repo_ask_indexed:{search_id}",))
         c.execute("DELETE FROM repo_searches WHERE id=?", (search_id,))  # cards cascade
