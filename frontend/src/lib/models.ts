@@ -34,15 +34,6 @@ export const ROLES: readonly (keyof ModelMap)[] = [
   "repo_explainer",
 ];
 
-export const EMPTY_MODEL_MAP: ModelMap = {
-  planner: null,
-  moderator: null,
-  synthesizer: null,
-  verifier: null,
-  repo_planner: null,
-  repo_explainer: null,
-};
-
 export function isCliId(s: string | null | undefined): s is CliId {
   return CLI_IDS.includes(s as CliId);
 }

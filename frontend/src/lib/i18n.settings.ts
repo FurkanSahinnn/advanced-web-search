@@ -284,7 +284,7 @@ export const tr: Dict = {
   "sources.off": "Kapalı",
   "sources.needsKey": "Anahtar gerekli",
   "usage.intro":
-    "Bu bilgisayardaki programların bildirdiği plan limitleri. Program dışındaki kullanımınız da buna dahildir.",
+    "Bu bilgisayardaki programların bildirdiği plan limitleri. Bu uygulama dışındaki kullanımınız da dahildir.",
   "usage.checked": "{ago} kontrol edildi",
   "usage.inPlan": "planınıza dahil",
 

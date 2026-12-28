@@ -284,7 +284,7 @@ const tr: Dict = {
   "settings.weightsHint": "Toplam otomatik olarak 1'e normalize edilir.",
   "settings.requireApproval": "Plan onayı iste",
   "settings.requireApproval.desc":
-    "Araştırma başlamadan önce planı (alt-soruları) durup onayına ve düzenlemene sunar.",
+    "Araştırma başlamadan önce durur, alt-soruları onayınıza ve düzenlemenize sunar.",
   "settings.keepThreshold": "Tutma eşiği",
   "settings.keepThreshold.desc":
     "Bir kaynağın tutulması için gereken minimum final skor; altındakiler elenir (0–1).",

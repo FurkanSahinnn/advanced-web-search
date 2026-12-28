@@ -1,3 +1,4 @@
+import { cn } from "../../lib/cn";
 import { useState } from "react";
 import { effortLabel, findCliModel } from "../../lib/models";
 import { useLang } from "../../lib/i18n";
@@ -39,11 +40,14 @@ export function CliModelOptions({ models }: { models: CliModelInfo[] }) {
 
 /** Model and, when the model reports any, effort of one CLI. */
 export function CliModelPicker({
+  stacked = false,
   status,
   value,
   onChange,
   allowOther = true,
 }: {
+  /** One column, for narrow panels. */
+  stacked?: boolean;
   status: CliProviderStatus;
   value: CliChoice;
   onChange: (next: CliChoice) => void;
@@ -71,7 +75,7 @@ export function CliModelPicker({
   };
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className={cn("grid gap-3", !stacked && "sm:grid-cols-2")}>
       <div className="space-y-2">
         <Field label={t("model.label")}>
           {(props) => (

@@ -114,7 +114,7 @@ function StatusPanel({ cli }: { cli: CliProviderStatus }) {
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 max-sm:flex-row-reverse sm:flex-col sm:items-end sm:gap-1">
+        <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
           {cli.state !== "unreachable" && (
             <Button
               size="sm"

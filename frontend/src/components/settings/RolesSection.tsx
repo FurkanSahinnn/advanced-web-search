@@ -336,7 +336,9 @@ function RoleRow({
                 })}
               </option>
               {base && !listed && (
-                <option value={base}>{describeModel(base, clis, t)}</option>
+                <option value={base}>
+                  {describeModel(efforts.length ? base : value!, clis, t)}
+                </option>
               )}
               {groups.map((g) => (
                 <optgroup key={g.label} label={g.label}>
