@@ -164,7 +164,14 @@ class RunManager:
         previous = self._jobs.get(job.key)
         self._jobs[job.key] = job
         job.task = asyncio.create_task(self._work(job, previous), name=f"{driver.kind}-{owner_id}")
+        # Not in _work(): a task that is stopped before its first step never enters it.
+        job.task.add_done_callback(lambda _: self._forget(job))
         return job
+
+    def _forget(self, job: Job) -> None:
+        if self._jobs.get(job.key) is job:
+            del self._jobs[job.key]
+        job.log.notify()
 
     async def _work(self, job: Job, previous: Optional[Job]) -> None:
         try:
@@ -188,9 +195,6 @@ class RunManager:
         finally:
             job.ending = True  # interrupting this would leave the job behind for good
             await job.log.flush()
-            if self._jobs.get(job.key) is job:
-                del self._jobs[job.key]
-            job.log.notify()
 
     async def submit_again(self, driver: Driver, owner_id: int) -> None:
         """Like ``submit``, for a run that had stopped."""

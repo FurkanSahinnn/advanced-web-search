@@ -759,3 +759,18 @@ async def test_a_step_stopped_before_it_chose_the_next_one_runs_again(new_run, m
     steps = [ev["node"] for ev in await collect(run_id, since) if ev["type"] == "node_started"]
     assert steps[0] == "gap_analyzer" and steps[-1] == "finalizer"
     assert repositories.get_report(run_id)["markdown"]
+
+
+@pytest.mark.parametrize("reason", ["cancel", "delete", "shutdown"])
+async def test_stopping_a_run_before_its_task_took_a_step(new_run, reason):
+    run_id = new_run()
+    viewer = asyncio.create_task(collect(run_id))
+    runner.start(run_id)
+    job = manager.job("run", run_id)
+    if reason == "cancel":
+        repositories.transition_run(run_id, "cancelled", allowed=("created",))
+    await manager.stop("run", run_id, reason)
+    assert job.task.cancelled() and manager.job("run", run_id) is None
+    events = await asyncio.wait_for(viewer, 5)
+    if reason == "cancel":
+        assert events[-1]["data"] == {"status": "cancelled"}
