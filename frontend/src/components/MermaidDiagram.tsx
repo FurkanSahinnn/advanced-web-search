@@ -31,7 +31,8 @@ export function MermaidDiagram({ chart, id }: Props) {
         mermaid.initialize({
           startOnLoad: false,
           theme: "dark",
-          securityLevel: "loose",
+          // Charts can come from LLM output: no raw HTML, no click handlers.
+          securityLevel: "strict",
           fontFamily:
             'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
           themeVariables: {
