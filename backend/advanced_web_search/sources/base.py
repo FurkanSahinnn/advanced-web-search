@@ -20,10 +20,10 @@ import dataclasses
 import html
 import re
 import time
-from datetime import date
 from typing import Literal, Optional
 
 from ..utils.text import clean_text
+from .scope import Scope
 
 SourceKind = Literal["web", "academic", "preprint", "dataset", "code"]
 ProviderKind = Literal["web", "academic"]
@@ -197,6 +197,8 @@ class SourceProvider(abc.ABC):
     name: str = "base"
     kind: ProviderKind = "web"
     requires_key: bool = False
+    # Web only: the API takes lists of domains, so the query needs no ``site:`` operators.
+    filters_domains: bool = False
 
     def enabled(self) -> bool:
         """Whether this provider is usable in the current environment."""
@@ -208,8 +210,11 @@ class SourceProvider(abc.ABC):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
-        """Return up to `limit` normalized candidates. Never raise."""
+        """Return up to `limit` normalized candidates. Never raise.
+
+        Of ``scope``, apply what the API can filter by; the caller enforces it anyway.
+        """
         raise NotImplementedError

@@ -28,6 +28,7 @@ from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...retrieval.evidence import UNTRUSTED_RULE, quote_untrusted
 from ...sources.integrity import status_of
+from ...sources.scope import Scope
 from ...utils.text import clean_text, truncate
 from ..events import emit, warn_llm
 from .common import CallBudget, as_list, traced
@@ -233,6 +234,7 @@ async def gap_analyzer(state: dict) -> dict:
         already_snowballed = bool(state.get("snowball_seed_ids"))
         if (
             snowball_on
+            and "academic" in Scope.of(state.get("scope")).kinds
             and snowball_top_k > 0
             and research_round == 1
             and not already_snowballed

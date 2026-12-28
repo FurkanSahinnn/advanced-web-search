@@ -32,6 +32,7 @@ from ...llm.provider import chat_json
 from ...retrieval import vector_store
 from ...retrieval.dedup import dedup_candidates
 from ...sources import fulltext, registry
+from ...sources.scope import Scope
 from ...utils.aio import gather_limited
 from ...utils.http import fetch_text
 from ...utils.text import detect_language, extract_main_text, truncate
@@ -231,6 +232,7 @@ async def researcher(state: dict) -> dict:
     bilingual = bool(state.get("bilingual"))
     query_variants = int(state.get("query_variants", getattr(settings, "query_variants", 1)) or 1)
     budget = CallBudget(state, "researcher")
+    scope = Scope.of(state.get("scope"))
 
     # Reflexion: subtopic_id -> the verifier's note about WHY a prior claim was
     # unsupported. Injected into THIS round's query expansion for the re-research
@@ -311,7 +313,7 @@ async def researcher(state: dict) -> dict:
 
         # terminal-log: announce retrieval for this subtopic
         try:
-            provs = registry.enabled_providers()
+            provs = [p for k in scope.kinds for p in registry.enabled_providers(k)]
             n_prov = len(provs)
             names = ", ".join(p.name for p in provs[:5])
             suffix = f" ({names})" if names else ""
@@ -326,7 +328,7 @@ async def researcher(state: dict) -> dict:
             if len(queries) == 1:
                 cands = await registry.search_all(
                     queries[0],
-                    kinds=("web", "academic"),
+                    scope=scope,
                     per_provider_limit=per_provider_limit,
                     language=language,
                 )
@@ -336,7 +338,7 @@ async def researcher(state: dict) -> dict:
                     *(
                         registry.search_all(
                             qq,
-                            kinds=("web", "academic"),
+                            scope=scope,
                             per_provider_limit=per_provider_limit,
                             language=language,
                         )
@@ -443,7 +445,7 @@ async def researcher(state: dict) -> dict:
         # --- citation snowballing (feature c) ---
         if seed_ids:
             try:
-                snow_dicts, snow_errs = await _snowball(run_id, seed_ids, subtopics, models)
+                snow_dicts, snow_errs = await _snowball(run_id, seed_ids, subtopics, models, scope)
                 all_dicts.extend(snow_dicts)
                 errors.extend(snow_errs)
             except Exception as exc:
@@ -542,7 +544,7 @@ async def _persist_candidates(run_id: int, cands: list, subtopic_id) -> list[dic
 
 
 async def _snowball(
-    run_id: int, seed_ids: list[int], subtopics: list[dict], models: asyncio.Future
+    run_id: int, seed_ids: list[int], subtopics: list[dict], models: asyncio.Future, scope: Scope
 ):
     """Expand citations of the seed sources and persist the discovered works."""
     from ...sources import snowball  # local import keeps researcher import-light
@@ -565,7 +567,7 @@ async def _snowball(
          message=f"snowball: expanding citations from {len(seeds)} seed sources")
 
     try:
-        new_cands = await snowball.expand_citations(seeds)
+        new_cands = await snowball.expand_citations(seeds, scope=scope)
     except Exception as exc:
         return [], [f"researcher: expand_citations failed: {exc}"]
     if not new_cands:

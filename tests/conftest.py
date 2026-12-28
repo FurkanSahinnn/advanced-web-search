@@ -165,11 +165,11 @@ def _fake_candidates():
 
 
 async def _fake_search_all(query, *, kinds=("web", "academic"),
-                           per_provider_limit=8, since=None, language=None):
+                           per_provider_limit=8, scope=None, language=None):
     return _fake_candidates()
 
 
-async def _fake_expand_citations(seeds, *, per_seed=8, total_limit=60):
+async def _fake_expand_citations(seeds, *, per_seed=8, total_limit=60, scope=None):
     from advanced_web_search.sources.base import SourceCandidate
 
     return [

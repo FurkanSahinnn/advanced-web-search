@@ -8,7 +8,6 @@ Defensive throughout: any failure returns [].
 from __future__ import annotations
 
 import re
-from datetime import date
 from typing import Optional
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -18,6 +17,7 @@ from ..utils.http import fetch_json, fetch_text
 from ..utils.text import clean_text
 from . import integrity
 from .base import SourceCandidate, SourceProvider, iso_date, plain_text
+from .scope import Scope
 
 _ESEARCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 _ESUMMARY = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
@@ -62,7 +62,7 @@ class PubMedProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         q = (query or "").strip()
@@ -76,6 +76,9 @@ class PubMedProvider(SourceProvider):
             "retmode": "json",
             **self._politeness(),
         }
+        if scope and scope.dated:
+            first, last = scope.period("/")
+            search_params |= {"datetype": "pdat", "mindate": first, "maxdate": last}
         try:
             sdata = await fetch_json(_ESEARCH, params=search_params)
         except Exception:

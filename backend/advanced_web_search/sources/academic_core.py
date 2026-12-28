@@ -8,12 +8,12 @@ enrichment. Defensive throughout: any failure returns [].
 from __future__ import annotations
 
 import os
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text, truncate
 from .base import SourceCandidate, SourceProvider, extract_arxiv_id, iso_date, plain_text
+from .scope import Scope
 
 _SEARCH_URL = "https://api.core.ac.uk/v3/search/works"
 _FULLTEXT_CHARS = 8000
@@ -32,7 +32,7 @@ class CoreProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         api_key = os.getenv("CORE_API_KEY")

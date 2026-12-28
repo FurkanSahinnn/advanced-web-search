@@ -11,6 +11,7 @@ from typing import Optional
 
 from ..utils.http import fetch_json
 from .base import SourceCandidate, SourceProvider, iso_date, plain_text
+from .scope import Scope
 
 _SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 
@@ -28,7 +29,7 @@ class BraveProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         api_key = os.getenv("BRAVE_API_KEY")
@@ -39,6 +40,8 @@ class BraveProvider(SourceProvider):
             return []
 
         params = {"q": q, "count": limit}
+        if scope and scope.dated:
+            params["freshness"] = "to".join(scope.period(last=date.today().isoformat()))
         headers = {
             "X-Subscription-Token": api_key,
             "Accept": "application/json",

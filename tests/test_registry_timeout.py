@@ -24,7 +24,7 @@ class _HangProvider(SourceProvider):
     name = "hang"
     kind = "web"
 
-    async def search(self, query, *, limit=8, since=None, language=None):
+    async def search(self, query, *, limit=8, scope=None, language=None):
         await asyncio.Event().wait()  # never resolves
         return []  # pragma: no cover
 
@@ -33,7 +33,7 @@ class _FastProvider(SourceProvider):
     name = "fast"
     kind = "web"
 
-    async def search(self, query, *, limit=8, since=None, language=None):
+    async def search(self, query, *, limit=8, scope=None, language=None):
         return [
             SourceCandidate(
                 title="ok", url="https://example.org/x", provider=self.name, kind="web"

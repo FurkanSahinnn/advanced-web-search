@@ -47,7 +47,7 @@ def warn(
     """Tell the UI, once per run, that the run goes on with less than planned.
 
     Besides the LLM error kinds, ``kind`` is "budget", "embeddings", "reranker",
-    "retracted" (the report cites retracted work) or "scope" (see nodes/scope.py).
+    "retracted" (the report cites retracted work) or "scope" (its limits left few sources).
     """
     ctx = _RUN_CTX.get()
     key = (kind, provider, note)

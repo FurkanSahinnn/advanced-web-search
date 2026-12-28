@@ -26,6 +26,7 @@ from ...llm.errors import LLMError, reraise_blocking
 from ...llm.provider import chat, chat_json, chat_stream
 from ...retrieval.evidence import UNTRUSTED_RULE, Evidence, gather_evidence, notice_rules
 from ...sources.integrity import status_of
+from ...sources.scope import Scope
 from ...utils.aio import gather_limited
 from ...utils.text import detect_language, truncate
 from ..events import emit, warn, warn_llm
@@ -412,6 +413,10 @@ async def synthesizer(state: dict) -> dict:
             "citations": cl_citations,
         })
 
+    if Scope.of(state.get("scope")) and len(numbered) < max(_FEW_SOURCES, len(approved)):
+        warn("scope", f"Within the limits set for this run (kinds, domains, period) only "
+                      f"{len(numbered)} source(s) were found. Wider limits would give "
+                      "the report a firmer basis.", node="synthesizer")
     _warn_about_retractions(numbered, persisted_claims, list(markdown_by_lang.values()))
 
     # --- metrics ---
@@ -492,6 +497,10 @@ async def synthesizer(state: dict) -> dict:
     if errors:
         out["errors"] = errors
     return out
+
+
+# With limits set by the user, fewer sources than this are worth a warning.
+_FEW_SOURCES = 4
 
 
 def _warn_about_retractions(
