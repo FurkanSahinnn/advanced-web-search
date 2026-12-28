@@ -74,7 +74,11 @@ export function RepoCollections() {
           aria-label={t("repo.collectionName")}
           className="min-w-0 sm:max-w-xs"
         />
-        <Button type="submit" disabled={!newName.trim()}>
+        <Button
+          type="submit"
+          disabled={!newName.trim()}
+          className="shrink-0"
+        >
           <Plus size={16} aria-hidden />
           {t("repo.newCollection")}
         </Button>

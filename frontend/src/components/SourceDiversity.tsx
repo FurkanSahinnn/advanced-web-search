@@ -16,11 +16,8 @@ const MULTI_TLDS = new Set([
   "co.in", "co.nz", "com.cn", "com.mx", "co.za", "com.sg", "com.hk",
 ]);
 
-// Aggregator domains shared by many distinct publishers/providers — counting
-// them as one "domain" would understate diversity, so DOI/academic sources are
-// bucketed by provider instead (arxiv vs crossref vs openalex stay distinct).
-// Entries are eTLD+1 (registrable) form, since registrableDomain() runs first
-// (e.g. dx.doi.org -> doi.org, ncbi.nlm.nih.gov -> nih.gov).
+// Many publishers share these addresses, so the address says nothing about who
+// is behind a source. In eTLD+1 form, as registrableDomain() returns it.
 const AGGREGATOR_HOSTS = new Set([
   "doi.org", "semanticscholar.org", "openalex.org", "europepmc.org", "nih.gov",
 ]);
@@ -44,9 +41,9 @@ function registrableDomain(url: string | null | undefined): string {
 
 function bucketOf(s: SourceOut): string {
   const dom = registrableDomain(s.url);
-  if (!dom || AGGREGATOR_HOSTS.has(dom) || (s.kind && s.kind !== "web")) {
-    return s.provider || dom || s.kind || "?";
-  }
+  if (!dom || AGGREGATOR_HOSTS.has(dom) || (s.kind && s.kind !== "web"))
+    // Not the provider: an index such as OpenAlex lists every publisher.
+    return s.venue?.trim() || dom || s.provider || "?";
   return dom;
 }
 
@@ -58,9 +55,8 @@ interface Diversity {
 }
 
 function computeDiversity(sources: SourceOut[]): Diversity | null {
-  // The evidence actually used: kept sources (unscored streaming rows count as
-  // kept candidates). Diversity of dropped sources is not informative.
-  const kept = sources.filter((s) => s.score?.kept ?? true);
+  // Only what the report can rest on; dropped sources say nothing about it.
+  const kept = sources.filter((s) => s.score?.kept);
   const total = kept.length;
   if (total < 2) return null;
 

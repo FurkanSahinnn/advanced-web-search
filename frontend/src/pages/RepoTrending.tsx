@@ -9,7 +9,7 @@ import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
 import { Notice } from "../components/ui/notice";
 import { NoModelBanner } from "../components/NoModelBanner";
-import { RepoHeader } from "../components/RepoHeader";
+import { FilterField, RepoHeader } from "../components/RepoHeader";
 
 export function RepoTrending() {
   const { t, lang } = useLang();
@@ -47,20 +47,22 @@ export function RepoTrending() {
 
       <div className="rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
         <div className="grid grid-cols-2 gap-2">
-          <Input
-            aria-label={t("repo.programmingLanguage")}
-            placeholder={t("repo.programmingLanguage")}
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-          />
-          <Input
-            type="number"
-            min={0}
-            aria-label={t("repo.minStars")}
-            placeholder={t("repo.minStars")}
-            value={minStars}
-            onChange={(e) => setMinStars(e.target.value)}
-          />
+          <FilterField label={t("repo.programmingLanguage")}>
+            <Input
+              placeholder="Python"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+            />
+          </FilterField>
+          <FilterField label={t("repo.minStars")}>
+            <Input
+              type="number"
+              min={0}
+              placeholder="0"
+              value={minStars}
+              onChange={(e) => setMinStars(e.target.value)}
+            />
+          </FilterField>
         </div>
         <div className="mt-3 flex justify-end">
           <Button onClick={load} disabled={loading}>

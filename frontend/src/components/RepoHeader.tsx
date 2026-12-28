@@ -49,3 +49,19 @@ export function RepoHeader({
     </header>
   );
 }
+
+/** A filter field with its label above it. */
+export function FilterField({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <label className="min-w-0 text-xs text-[var(--color-muted)]">
+      <span className="mb-1 block">{label}</span>
+      {children}
+    </label>
+  );
+}

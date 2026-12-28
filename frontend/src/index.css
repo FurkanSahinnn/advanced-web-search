@@ -101,6 +101,12 @@
     border-color: var(--color-border);
   }
 
+  /* Keeps visually hidden text inside a scrolling panel from making the page
+     itself scroll. */
+  .scrollbar-thin {
+    position: relative;
+  }
+
   ::selection {
     background: color-mix(in srgb, var(--color-accent) 35%, transparent);
     color: var(--color-fg);

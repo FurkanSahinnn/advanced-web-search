@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useLang } from "../../lib/i18n";
 import { cn } from "../../lib/cn";
@@ -12,18 +12,21 @@ export function Dialog({
   title,
   onClose,
   children,
-  className,
+  className = "max-w-md",
 }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
+  /** Has to set the maximum width. */
   className?: string;
 }) {
   const { t } = useLang();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
+  // A layout effect: its clean-up still finds the dialog in the page, which
+  // close() needs in order to hand the focus back.
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (!el.open) el.showModal();
@@ -43,7 +46,7 @@ export function Dialog({
         if (e.target === e.currentTarget) onClose();
       }}
       className={cn(
-        "m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-md overflow-hidden rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-0 text-[var(--color-fg)] shadow-2xl backdrop:bg-black/50 open:flex open:flex-col",
+        "m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-0 text-[var(--color-fg)] shadow-2xl backdrop:bg-black/50 open:flex open:flex-col",
         className,
       )}
     >

@@ -88,7 +88,12 @@ export function Research() {
   );
 
   const left = useResizable({ key: "aws.panel.left", initial: 280, min: 200, max: 560 });
-  const right = useResizable({ key: "aws.panel.right", initial: 400, min: 280, max: 820 });
+  const right = useResizable({
+    key: "aws.panel.right",
+    initial: window.innerWidth < 1280 ? 320 : 400,
+    min: 280,
+    max: 820,
+  });
   const consoleH = useResizable({ key: "aws.console.height", initial: 280, min: 120, max: 720 });
 
   const load = useCallback(async () => {
@@ -407,7 +412,7 @@ export function Research() {
   );
 
   return (
-    <div className="flex h-[var(--page-h)] flex-col max-lg:overflow-y-auto">
+    <div className="flex h-[var(--page-h)] flex-col max-lg:overflow-y-auto lg:overflow-clip">
       <p role="status" className="sr-only">
         {t(`status.${status}`)}
         {stepText && `. ${stepText}`}
@@ -444,7 +449,10 @@ export function Research() {
             )
           )}
         </div>
-        <StatusBadge status={status} />
+        {/* On a phone the step line under the title already says as much. */}
+        <span className={cn("flex shrink-0", stepText && "max-sm:hidden")}>
+          <StatusBadge status={status} />
+        </span>
         <ExportMenu
           runId={runId}
           disabled={!report && sources.length === 0}

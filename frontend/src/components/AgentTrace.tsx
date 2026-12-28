@@ -158,12 +158,9 @@ function Step({ step, last }: { step: TraceStep; last: boolean }) {
   const active = state === "active" || state === "waiting";
   const newest = passes[passes.length - 1];
   const looped = passes.length > 1;
-  const detail =
-    state === "active"
-      ? t(`trace.now.${node}`)
-      : state === "pending" || state === "done"
-        ? null
-        : t(`trace.state.${state}`);
+  const detail = ["active", "pending", "done"].includes(state)
+    ? null
+    : t(`trace.state.${state}`);
 
   return (
     <li

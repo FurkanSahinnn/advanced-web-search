@@ -3,7 +3,8 @@ import type { Lang, T } from "./i18n";
 import type { SourceOut } from "./types";
 
 export function sourceTitle(s: SourceOut): string {
-  return s.title?.trim() || s.canonical_id || s.url || `#${s.id}`;
+  const address = s.url?.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+  return s.title?.trim() || address || s.canonical_id || `#${s.id}`;
 }
 
 function hostOf(url: string | null): string {

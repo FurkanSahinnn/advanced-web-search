@@ -28,8 +28,8 @@ export function Nav() {
   const { t, lang, setLang } = useLang();
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-bg)_85%,transparent)] backdrop-blur">
-      <div className="mx-auto flex h-[var(--nav-h)] max-w-[1600px] items-center gap-2 px-4 sm:gap-4">
+    <header className="sticky top-0 z-40 h-[var(--nav-h)] border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-bg)_85%,transparent)] backdrop-blur">
+      <div className="mx-auto flex h-full max-w-[1600px] items-center gap-2 px-4 sm:gap-4">
         <Link
           to="/"
           aria-label={t("app.title")}

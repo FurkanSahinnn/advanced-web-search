@@ -53,6 +53,7 @@ export function ReportView({
     let frame = 0;
     const measure = () => {
       frame = 0;
+      if (el.clientHeight === 0) return; // behind another tab
       const line = el.getBoundingClientRect().top + 96;
       let reached = headings[0].id;
       for (const h of headings) {
@@ -69,7 +70,11 @@ export function ReportView({
     };
     measure();
     el.addEventListener("scroll", onScroll, { passive: true });
+    // Also fires when the tab is shown again.
+    const resize = new ResizeObserver(onScroll);
+    resize.observe(el);
     return () => {
+      resize.disconnect();
       el.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
     };

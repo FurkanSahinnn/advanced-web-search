@@ -275,9 +275,9 @@ export function SourceTable({
 
       {table && (
         <Dialog
-          title={t("source.table")}
+          title={t("research.sources")}
           onClose={() => setTable(false)}
-          className="max-w-6xl"
+          className="max-w-[86rem]"
         >
           <FullTable sources={rows} citations={citations} checks={checks} />
         </Dialog>
@@ -313,7 +313,8 @@ function SourceRow({
       id={`source-${s.id}`}
       className={cn(
         "border-b border-[var(--color-border)] transition-colors duration-500",
-        marked && "bg-[var(--color-accent-soft)]",
+        marked &&
+          "bg-[color-mix(in_srgb,var(--color-accent-text)_10%,transparent)]",
       )}
     >
       <button
@@ -515,7 +516,7 @@ function FullTable({ sources, citations, checks }: SourceData) {
                 <td className="px-2.5 py-2 text-right font-semibold tabular-nums">
                   {s.score ? Math.round(s.score.match_score) : "–"}
                 </td>
-                <td className="space-y-0.5 px-2.5 py-2">
+                <td className="space-y-0.5 whitespace-nowrap px-2.5 py-2">
                   {s.score && (
                     <span className="block">
                       {t(s.score.kept ? "source.kept" : "source.dropped")}

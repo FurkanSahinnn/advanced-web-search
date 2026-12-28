@@ -142,7 +142,7 @@ export function Home() {
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") void submit();
           }}
-          className="max-h-[40vh] text-base! field-sizing-content"
+          className="max-h-[40vh] min-h-[5.75rem] text-base! field-sizing-content"
         />
 
         <div className="mt-3 flex flex-wrap items-center gap-3">

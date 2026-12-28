@@ -174,7 +174,9 @@ function Cite({ n }: { n: number }) {
       }}
       className={cn(
         CHIP_BASE,
-        "cursor-pointer transition-[filter] hover:brightness-125",
+        "relative cursor-pointer transition-[filter] hover:brightness-125",
+        // A finger needs more than the marker itself.
+        "pointer-coarse:after:absolute pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-3",
         CHIP[verdict ?? "none"],
       )}
     >

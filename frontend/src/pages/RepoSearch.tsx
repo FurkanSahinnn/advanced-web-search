@@ -13,7 +13,7 @@ import { Select } from "../components/ui/select";
 import { Textarea } from "../components/ui/textarea";
 import { PageSpinner, Spinner } from "../components/ui/spinner";
 import { HISTORY_LIST, HistoryRow } from "../components/HistoryRow";
-import { RepoHeader } from "../components/RepoHeader";
+import { FilterField, RepoHeader } from "../components/RepoHeader";
 import { EmptyNote, LoadError } from "../components/ui/loadState";
 import { NoModelBanner } from "../components/NoModelBanner";
 import { Notice } from "../components/ui/notice";
@@ -104,41 +104,47 @@ export function RepoSearch() {
           className="min-h-[92px]"
         />
 
-        {/* filters */}
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Input
-            aria-label={t("repo.programmingLanguage")}
-            placeholder={t("repo.programmingLanguage")}
-            value={filters.language ?? ""}
-            onChange={(e) => setF({ language: e.target.value })}
-            className="h-9 text-xs"
-          />
-          <Input
-            type="number"
-            min={0}
-            aria-label={t("repo.minStars")}
-            placeholder={t("repo.minStars")}
-            value={filters.min_stars ?? ""}
-            onChange={(e) =>
-              setF({ min_stars: e.target.value ? Number(e.target.value) : undefined })
-            }
-            className="h-9 text-xs"
-          />
-          <Input
-            aria-label={t("repo.license")}
-            placeholder={t("repo.license")}
-            value={filters.license ?? ""}
-            onChange={(e) => setF({ license: e.target.value })}
-            className="h-9 text-xs"
-          />
-          <Input
-            type="date"
-            aria-label={t("repo.pushedAfter")}
-            title={t("repo.pushedAfter")}
-            value={filters.pushed_after ?? ""}
-            onChange={(e) => setF({ pushed_after: e.target.value })}
-            className="h-9 text-xs"
-          />
+        <div className="mt-3 grid grid-cols-2 gap-x-2 gap-y-3 sm:grid-cols-4">
+          <FilterField label={t("repo.programmingLanguage")}>
+            <Input
+              value={filters.language ?? ""}
+              placeholder="Python"
+              onChange={(e) => setF({ language: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.minStars")}>
+            <Input
+              type="number"
+              min={0}
+              value={filters.min_stars ?? ""}
+              placeholder="0"
+              onChange={(e) =>
+                setF({
+                  min_stars: e.target.value
+                    ? Number(e.target.value)
+                    : undefined,
+                })
+              }
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.license")}>
+            <Input
+              value={filters.license ?? ""}
+              placeholder="MIT"
+              onChange={(e) => setF({ license: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
+          <FilterField label={t("repo.updatedAfter")}>
+            <Input
+              type="date"
+              value={filters.pushed_after ?? ""}
+              onChange={(e) => setF({ pushed_after: e.target.value })}
+              className="h-9! text-xs"
+            />
+          </FilterField>
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">

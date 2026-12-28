@@ -256,6 +256,7 @@ export const tr: Dict = {
   "repo.tagline":
     "Ne aradığınızı anlatın; uygun depolar bulunsun, puanlansın ve açıklansın.",
   "repo.nav": "Depo sayfaları",
+  "repo.updatedAfter": "Son güncelleme (en eski)",
   "repo.nav.search": "Arama",
   "repo.allSearches": "Tüm aramalar",
   "repo.historyFailed": "Eski aramalar yüklenemedi",
@@ -265,7 +266,7 @@ export const tr: Dict = {
   "repo.searchLoadFailed": "Arama yüklenemedi",
   "repo.count": "1 depo",
   "repo.counts": "{n} depo",
-  "repo.forksN": "{n} çatal",
+  "repo.forksN": "{n} fork",
   "repo.momentumN": "günde +{n} yıldız",
   "repo.scoreDetails": "Puan ayrıntısı",
   "repo.signal.relevance": "İlgi",
@@ -586,6 +587,7 @@ export const en: Dict = {
   "repo.tagline":
     "Describe what you need. Matching repositories are found, scored and explained.",
   "repo.nav": "Repository pages",
+  "repo.updatedAfter": "Updated since",
   "repo.nav.search": "Search",
   "repo.allSearches": "All searches",
   "repo.historyFailed": "Earlier searches could not be loaded",
