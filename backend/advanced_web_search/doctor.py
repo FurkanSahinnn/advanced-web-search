@@ -27,6 +27,7 @@ _STATES = {
 
 
 async def collect() -> dict[str, Any]:
+    from .db import database
     from .llm import agent_cli, provider, vault
 
     try:
@@ -46,6 +47,7 @@ async def collect() -> dict[str, Any]:
         "data_dir": str(settings.data_path),
         "data_dir_source": paths.describe_data_dir(settings.data_path),
         "web_ui_built": (Path(__file__).parent / "web" / "index.html").is_file(),
+        "vector_search": database.vec_available(),
         "clis": clis,
         "ollama": {"url": vault.current_ollama_base_url(), "models": models},
         "keys": {
@@ -65,6 +67,9 @@ def _print(report: dict[str, Any]) -> None:
     print(f"Advanced Web Search {report['version']} (Python {report['python']})")
     print(f"  Data folder:  {report['data_dir']} ({report['data_dir_source']})")
     print(f"  Web page:     {'built' if report['web_ui_built'] else 'NOT built'}")
+    if not report["vector_search"]:
+        print("  Search:       by words only, not by meaning: this Python's SQLite cannot load")
+        print("                extensions. Install uv and run ./setup.sh --method uv")
     print("\nPrograms on this computer (no API key needed)")
     for cli in report["clis"]:
         version = f" {cli['version']}" if cli["version"] else ""

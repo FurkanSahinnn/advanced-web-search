@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from advanced_web_search import cli as command_line
 from advanced_web_search.api.main import create_app
 from advanced_web_search.config import AGENT_ROLES
+from advanced_web_search.db import database
 from advanced_web_search.llm import provider, vault
 from advanced_web_search.llm.agent_cli import base, discovery, presets, process, status
 from advanced_web_search.llm.errors import LLMError
@@ -430,6 +431,13 @@ def test_doctor_without_any_model(no_other_llm, fake_cli, capsys):
     assert command_line.main(["doctor"]) == 1
     out = capsys.readouterr().out
     assert "claude auth login" in out and "No usable language model" in out
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_doctor_says_when_sources_are_searched_by_words_only(no_other_llm, monkeypatch, capsys, works):
+    monkeypatch.setattr(database, "_vec_available", works)
+    command_line.main(["doctor"])
+    assert ("by words only" in capsys.readouterr().out) is not works
 
 
 def test_doctor_json_never_shows_a_key(no_other_llm, monkeypatch, capsys):

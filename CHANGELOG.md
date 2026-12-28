@@ -47,6 +47,8 @@
   Sources that were kept but not cited are marked in the Markdown and HTML lists.
 - The language of a question is recognised more reliably, Turkish in particular.
 - Without the local models, sources are ranked by shared words, and a warning says so.
+- On a Mac, setup avoids a Python that cannot run the search by meaning (the one of python.org, for example). If there
+  is no other, setup and `advanced-web-search doctor` say that sources are searched by words only.
 - If you choose another ranking model, the app never falls back to the default one, whose licence is non-commercial.
 
 ### Security

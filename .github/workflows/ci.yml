@@ -46,6 +46,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv run --locked --extra dev pytest -q
+        env:
+          # The runner's own Python on macOS cannot load the vector search extension.
+          UV_MANAGED_PYTHON: ${{ runner.os == 'macOS' }}
 
   frontend:
     runs-on: ubuntu-latest
@@ -134,6 +137,10 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: ./setup.sh --yes --method ${{ matrix.method }}
+      - name: Vector search works in the installed environment
+        run: >-
+          .venv/bin/python -c "from advanced_web_search.db import database as d;
+          d.init_db(); assert d.vec_available()"
       - run: .venv/bin/python scripts/smoke_test.py ./start.sh
 
   setup-windows:

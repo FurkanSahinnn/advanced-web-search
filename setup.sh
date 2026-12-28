@@ -84,14 +84,25 @@ low, end = (tuple(map(int, v.split('.'))) for v in sys.argv[1:])
 sys.exit(not low <= sys.version_info[:2] < end)" "$PY_MIN" "$PY_END" >/dev/null 2>&1
 }
 
+# vector_ok PYTHON -> 0 when its SQLite can load the vector search extension. The
+# Python of python.org and the one of macOS cannot.
+vector_ok() {
+    "$1" -c "
+import sqlite3, sys
+sys.exit(not hasattr(sqlite3.Connection, 'enable_load_extension'))" >/dev/null 2>&1
+}
+
 find_python() {
-    local name
+    local name fallback=""
     if [ -n "$PYTHON_VERSION" ]; then set -- "python$PYTHON_VERSION"
     else set -- python3 python python3.13 python3.12 python3.14 python3.11; fi
     for name in "$@"; do
-        if have "$name" && python_ok "$name"; then command -v "$name"; return 0; fi
+        if have "$name" && python_ok "$name"; then
+            if vector_ok "$name"; then command -v "$name"; return 0; fi
+            fallback="${fallback:-$(command -v "$name")}"
+        fi
     done
-    return 1
+    [ -n "$fallback" ] && echo "$fallback"
 }
 
 no_python_help() {
@@ -163,8 +174,15 @@ case "$METHOD" in
             PYTHON_VERSION="3.13"
         fi
         if [ -n "$PYTHON_VERSION" ]; then uv_args+=(--python "$PYTHON_VERSION"); fi
-        UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv" uv sync "${uv_args[@]}"
+        export UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv"
+        uv sync "${uv_args[@]}"
         PY=".venv/bin/python"
+        if ! vector_ok "$PY"; then
+            echo "==> This Python cannot run vector search, using one from uv instead"
+            uv sync "${uv_args[@]}" --managed-python ||
+                echo "WARNING: uv could not install its own Python (see above)."
+        fi
+        unset UV_PROJECT_ENVIRONMENT
         ;;
     venv)
         PY=".venv/bin/python"
@@ -193,6 +211,10 @@ case "$METHOD" in
         ;;
     *) die "unknown method: $METHOD (use uv, venv or conda)." ;;
 esac
+if ! vector_ok "$PY"; then
+    echo "WARNING: this Python cannot load SQLite extensions, so sources are searched by words only,"
+    echo "         not by meaning. To fix it, install uv and run: ./setup.sh --method uv"
+fi
 
 # Absolute, but do NOT resolve symlinks: .venv/bin/python is a symlink to the
 # base interpreter, and following it would leave the venv.
