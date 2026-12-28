@@ -49,7 +49,7 @@ _NET_CONCURRENCY = 8
 # claim — mark unsupported without spending an LLM call (the prefilter half of
 # the hybrid). Only applied when a real embedding similarity was available.
 _LOW_SIM = 0.15
-_MAX_PASSAGES = 14
+_MAX_PASSAGES = 30  # enough for the longest stored text
 _PASSAGE_CHARS = 600
 _QUOTE_CHARS = 280
 _REASON_CHARS = 400
@@ -185,32 +185,37 @@ async def _quality_scorecard(
     }
 
 
-def _passages(text: str, *, max_passages: int = _MAX_PASSAGES) -> list[str]:
-    """Split source text into modest passages (paragraphs, long ones windowed)."""
-    text = (text or "").strip()
-    if not text:
-        return []
+# Sentences (also in scripts that do not put a space after them) and lines.
+_PIECE_END = re.compile(r"(?<=[.!?]\s)|(?<=[。！？])|(?<=\n)")
+
+
+def _passages(text: str) -> list[str]:
+    """Split source text into passages of at most ``_PASSAGE_CHARS``.
+
+    Short paragraphs share a passage. One passage each would use up ``_MAX_PASSAGES``
+    on the first lines of a page, and claims from the rest would look unsupported.
+    """
     out: list[str] = []
-    for para in re.split(r"\n{2,}", text):
-        para = para.strip()
-        if not para:
-            continue
-        if len(para) <= _PASSAGE_CHARS:
-            out.append(para)
-        else:
-            cur = ""
-            for sent in re.split(r"(?<=[.!?])\s+", para):
-                if len(cur) + len(sent) + 1 <= _PASSAGE_CHARS:
-                    cur = f"{cur} {sent}".strip()
-                else:
-                    if cur:
-                        out.append(cur)
-                    cur = sent
-            if cur:
-                out.append(cur)
-        if len(out) >= max_passages:
-            break
-    return out[:max_passages]
+    cur = ""
+
+    def _flush() -> None:
+        nonlocal cur
+        if cur.strip():
+            out.append(cur.strip())
+        cur = ""
+
+    for piece in _PIECE_END.split((text or "").strip()):
+        if len(cur) + len(piece) > _PASSAGE_CHARS or (
+            cur.endswith("\n") and len(cur) >= _PASSAGE_CHARS // 2
+        ):
+            _flush()
+        while len(piece) > _PASSAGE_CHARS:  # no sentence end in sight
+            cut = piece.rfind(" ", _PASSAGE_CHARS // 2, _PASSAGE_CHARS) + 1 or _PASSAGE_CHARS
+            out.append(piece[:cut].strip())
+            piece = piece[cut:]
+        cur += piece
+    _flush()
+    return out[:_MAX_PASSAGES]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:

@@ -497,6 +497,20 @@ def test_a_quote_must_come_from_the_source():
     assert check("Panels explode after a year", pair) == pair.passages[0]
 
 
+@pytest.mark.parametrize("text", [
+    "\n\n".join([*(f"Line {i} of a page with many short ones." for i in range(150)), "NEEDLE is here."]),
+    "太阳能电池板的性能取决于许多不同的因素。" * 380 + "NEEDLE",
+    "nospacesatall" * 600 + " NEEDLE",
+    "word " * 1590 + "NEEDLE",
+    "A sentence of some length that goes on. " * 199 + "NEEDLE",
+], ids=["short lines", "no spaces", "one word", "no sentences", "sentences"])
+def test_claims_are_checked_against_all_of_a_source(text):
+    passages = node["verifier"]._passages(text)
+    assert "NEEDLE" in passages[-1]
+    assert max(map(len, passages)) <= node["verifier"]._PASSAGE_CHARS
+    assert "".join("".join(passages).split()) == "".join(text.split())
+
+
 def test_every_claim_gets_a_check_before_any_gets_two():
     claims = [{"id": i, "text": "t", "citations": [{"source_id": 1}] * 3} for i in range(4)]
     pairs = node["verifier"]._select_pairs(claims, {}, 6)
