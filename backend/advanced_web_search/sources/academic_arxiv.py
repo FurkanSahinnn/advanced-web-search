@@ -10,6 +10,11 @@ from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider, bare_doi, extract_arxiv_id
 
 
+def _unwrap(text: Optional[str]) -> str:
+    """arXiv breaks titles and abstracts into lines of a fixed width."""
+    return " ".join((text or "").split())
+
+
 class ArxivProvider(SourceProvider):
     name = "arxiv"
     kind = "academic"
@@ -85,7 +90,7 @@ class ArxivProvider(SourceProvider):
             return None
 
         cand = SourceCandidate(
-            title=clean_text(entry.get("title")) or url,
+            title=_unwrap(entry.get("title")) or url,
             url=url,
             provider=self.name,
             kind="preprint",
@@ -93,9 +98,9 @@ class ArxivProvider(SourceProvider):
             published_date=published_date,
             # Set once the paper has appeared in a journal. The DOI is then also what
             # other providers report, so the two records merge.
-            venue=clean_text(entry.get("arxiv_journal_ref")) or None,
+            venue=_unwrap(entry.get("arxiv_journal_ref")) or None,
             doi=bare_doi(entry.get("arxiv_doi")),
-            abstract=clean_text(entry.get("summary")) or None,
+            abstract=_unwrap(entry.get("summary")) or None,
             pdf_url=pdf_url,
             arxiv_id=arxiv_id,
             is_oa=True,
