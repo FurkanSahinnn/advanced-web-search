@@ -10,6 +10,7 @@ import argparse
 import errno
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -208,6 +209,9 @@ def _serve(args: argparse.Namespace) -> int:
 
     from . import runtime_file
 
+    # uvicorn shuts down on SIGTERM and then raises it again, which would end the
+    # process before the cleanup below.
+    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     runtime_file.write(url)
     stop = threading.Event()
     if not args.no_browser:
@@ -230,6 +234,7 @@ def _serve(args: argparse.Namespace) -> int:
     finally:
         stop.set()
         runtime_file.remove()
+        signal.signal(signal.SIGTERM, before)
     return 0
 
 

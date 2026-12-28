@@ -5,6 +5,8 @@ The payloads are canned: their shapes follow the documentation, not a live answe
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import json
 
 import pytest
@@ -256,6 +258,18 @@ async def test_without_a_register_nothing_is_claimed(retracted, registers):
     paper = next(s for s in repositories.get_sources(run_id) if s["canonical_id"] == f"doi:{PAPER}")
     assert {k: v for k, v in json.loads(paper["integrity"]).items() if k != "looked_up"} == rec()
     assert not of(events, "llm_warning") and "RETRACTED" not in retracted.prompts("report")[0]
+
+
+async def test_a_register_that_hangs_does_not_hold_up_the_run(retracted, monkeypatch):
+    async def _hang(*a, **kw):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(integrity, "look_up", _hang)
+    monkeypatch.setattr(importlib.import_module("advanced_web_search.graph.nodes.ranker"),
+                        "_LOOKUP_TIMEOUT", 0.05)
+    run_id = start("quick")
+    await run(run_id)
+    assert not any(json.loads(s["integrity"] or "{}").get("checked") for s in repositories.get_sources(run_id))
 
 
 async def test_each_doi_is_looked_up_once_per_run(retracted, registers):

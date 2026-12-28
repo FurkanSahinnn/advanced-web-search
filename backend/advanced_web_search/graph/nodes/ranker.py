@@ -22,6 +22,7 @@ from .common import ensure_models, traced
 
 # DOIs looked up per pass, best sources first.
 _MAX_LOOKUPS = 80
+_LOOKUP_TIMEOUT = 45.0
 
 
 async def _check_integrity(run_id: int, kept: list[dict]) -> None:
@@ -39,7 +40,12 @@ async def _check_integrity(run_id: int, kept: list[dict]) -> None:
         doi = integrity.doi_of_source(src)
         if doi and not stored.get("looked_up") and len(wanted) < _MAX_LOOKUPS:
             wanted[src["id"]] = doi
-    found = await integrity.look_up(wanted.values()) if wanted else {}
+    found: dict[str, dict] = {}
+    if wanted:
+        try:
+            found = await asyncio.wait_for(integrity.look_up(wanted.values()), _LOOKUP_TIMEOUT)
+        except TimeoutError:
+            pass  # stays unchecked; what the connectors reported still counts
     changed: dict[int, dict] = {}
     for src in kept:
         sid = src["id"]

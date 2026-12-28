@@ -254,6 +254,26 @@ def test_serve_leaves_its_address_while_it_runs(fresh_env, monkeypatch):
     assert runtime_file.urls() == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="there is no SIGTERM to catch")
+def test_the_address_is_removed_when_the_service_is_stopped(fresh_env, tmp_path):
+    server = subprocess.Popen(
+        [sys.executable, "-m", "advanced_web_search", "--port", "0", "--no-browser"],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "backend"), "XDG_DATA_HOME": str(tmp_path),
+             "HOME": str(tmp_path), "AWSEARCH_HOST": "127.0.0.1"},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        for line in server.stderr:
+            if "Uvicorn running" in line:
+                break
+        assert (fresh_env / runtime_file.FILENAME).exists()
+        server.terminate()
+        server.communicate(timeout=30)
+        assert server.returncode == 143 and not (fresh_env / runtime_file.FILENAME).exists()
+    finally:
+        server.kill()
+        server.wait()
+
+
 def test_a_server_removes_only_its_own_file(fresh_env):
     runtime_file.write("http://127.0.0.1:9001")
     file = fresh_env / runtime_file.FILENAME
