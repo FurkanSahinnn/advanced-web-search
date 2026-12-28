@@ -15,10 +15,11 @@ from typing import Any, Literal, Optional
 
 import httpx
 
+from .. import __version__
 from ..config import get_settings
 from .ssrf import BlockedURLError, NameResolutionError, PublicOnlyTransport, is_safe_url
 
-_USER_AGENT = "AdvancedWebSearch/0.1 (+https://github.com/; research workbench)"
+_USER_AGENT = f"AdvancedWebSearch/{__version__} (+https://github.com/; research workbench)"
 _client: httpx.AsyncClient | None = None
 _public_client: httpx.AsyncClient | None = None
 _sem = asyncio.Semaphore(12)
