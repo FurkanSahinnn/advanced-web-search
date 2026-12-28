@@ -55,14 +55,15 @@ def extract_json(text: str | None) -> Any:
 
     Among several top-level values a fenced one beats an unfenced one, then the
     longest wins, then the last. A value cut off mid-way yields None instead of
-    one of its inner fragments, so the caller retries rather than silently
-    working with a small part of the answer.
+    one of its inner fragments or of a "[1]" from the sentence before it, so the
+    caller retries rather than silently working with a small part of the answer.
     """
     text = (text or "").strip().lstrip("\ufeff")
     if not text:
         return None
 
     found: list[tuple[bool, int, Any]] = []  # (fenced, length, value)
+    broken = 0  # length of the longest unreadable value after the last one found
     pos = 0
     while m := _TOKEN.search(text, pos):
         pos = m.end()
@@ -71,6 +72,7 @@ def extract_json(text: str | None) -> Any:
                 # Some chat templates drop the opening tag: everything so far was
                 # reasoning, not the answer.
                 found.clear()
+                broken = 0
                 continue
             end = re.compile(rf"</{m['tag']}\s*>", re.I).search(text, pos)
             if end is None:
@@ -84,6 +86,7 @@ def extract_json(text: str | None) -> Any:
         except (ValueError, RecursionError):
             if _LOOKS_JSON.match(text, start):
                 end_at = _balanced_end(text, start)
+                broken = max(broken, (end_at or len(text)) - start)
                 if end_at is None:
                     break  # truncated: what follows is inside the broken value
                 pos = end_at
@@ -91,9 +94,12 @@ def extract_json(text: str | None) -> Any:
         pos = end_at
         fenced = bool(_FENCE_BEFORE.search(text[max(0, start - 40):start]))
         found.append((fenced, end_at - start, value))
+        broken = 0
 
     best: tuple[bool, int, Any] | None = None
     for cand in found:
         if best is None or cand[:2] >= best[:2]:
             best = cand
-    return best[2] if best else None
+    if best is None or (broken > best[1] and not best[0]):
+        return None
+    return best[2]
