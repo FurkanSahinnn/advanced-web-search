@@ -155,9 +155,8 @@ def _is_article(src: dict) -> bool:
     kind = _s(src.get("kind")).lower()
     if kind in ("academic", "preprint", "journal", "paper", "article"):
         return True
-    if _s(src.get("venue")):
-        return True
-    return False
+    # The "venue" of a web page is the name of its site, not a journal.
+    return kind not in ("web", "code") and bool(_s(src.get("venue")))
 
 
 # --------------------------------------------------------------------------- #
@@ -505,6 +504,8 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
     """
     refs = report_references(report)
     if not refs:
+        if _s((report or {}).get("ref_ids")) == "[]":
+            return []  # the writer had no usable source, so there is nothing to list
         return list(enumerate(sources or [], 1))
     by_id: dict[Any, dict] = {}
     for s in sources or []:
@@ -517,6 +518,22 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
         if s is not None:
             out.append((n, s))
     return out
+
+
+_MARKERS = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()")
+_NOT_CITED = "metinde alıntılanmadı / not cited in the text"
+
+
+def _uncited(report: Optional[dict]) -> set[int]:
+    """Numbers of the sources that were offered to the writer but not cited.
+
+    They stay in the list with a remark: Markdown viewers count an ordered list
+    themselves, so a gap would shift every number after it. Empty for older reports,
+    whose numbers are only a guess.
+    """
+    text = _s((report or {}).get("markdown"))
+    cited = {int(n) for m in _MARKERS.finditer(text) for n in m.group(1).split(",")}
+    return set(range(1, len(report_references(report)) + 1)) - cited
 
 
 # --------------------------------------------------------------------------- #
@@ -561,8 +578,9 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
     out.append("")
     numbered = _numbered_refs(report, sources)
     if numbered:
+        uncited = _uncited(report)
         for n, s in numbered:
-            out.append(f"{n}. {_reference_markdown(s)}")
+            out.append(f"{n}. {_reference_markdown(s)}" + (f" _({_NOT_CITED})_" if n in uncited else ""))
     else:
         out.append("_—_")
     out.append("")
@@ -808,8 +826,11 @@ def to_html(
     if numbered:
         # `value="n"` pins each entry to its true citation number so the printed
         # list lines up with the inline [n] markers (and survives any skips).
+        uncited = _uncited(report)
         refs = "\n".join(
-            f'<li value="{n}">{_reference_html(s)}</li>' for n, s in numbered
+            f'<li value="{n}">{_reference_html(s)}'
+            + (f" <em>({_NOT_CITED})</em>" if n in uncited else "") + "</li>"
+            for n, s in numbered
         )
         refs_html = f"<ol>{refs}</ol>"
     else:

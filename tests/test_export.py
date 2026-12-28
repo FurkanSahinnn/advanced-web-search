@@ -103,3 +103,28 @@ def test_csl_ids_are_unique():
 @pytest.mark.parametrize("fmt", ["bibtex", "ris", "csl"])
 def test_single_citation(fmt):
     assert "10.1234/a_b&c" in export.single_citation(PAPER, fmt)
+
+
+def test_a_web_page_with_a_site_name_is_not_an_article():
+    page = {**SOURCE, "venue": "Blog", "provider": "duckduckgo"}
+    bibtex = export.to_bibtex([page])
+    assert bibtex.startswith("@misc{") and "howpublished = {Blog}" in bibtex
+    assert "journal" not in bibtex and f"url = {{{URL}}}" in bibtex
+    assert export.to_ris([page]).startswith("TY  - ELEC")
+    assert json.loads(export.to_csl_json([page]))[0]["type"] == "webpage"
+    assert export.to_bibtex([PAPER]).startswith("@article{")
+
+
+def test_sources_that_were_not_cited_are_marked_and_keep_their_number():
+    third = {**PAPER, "id": 3, "title": "Third"}
+    report = {"markdown": "Yes [1, 3]. [2](https://x.example)", "language": "en", "ref_ids": "[1, 2, 3]"}
+    sources = [SOURCE, PAPER, third]
+    listed = export.report_to_markdown(report, sources, PROJECT).split("References")[1].split("\n")
+    marked = [line[:2] for line in listed if "not cited" in line]
+    assert marked == ["2."] and [line[:2] for line in listed if line[:1].isdigit()] == ["1.", "2.", "3."]
+    page = export.to_html(report, sources, PROJECT)
+    assert page.count("not cited") == 1 and '<li value="3">' in page
+    # Without the mapping nobody knows which source a number meant.
+    assert "not cited" not in export.report_to_markdown({**report, "ref_ids": None}, sources, PROJECT)
+    # The writer had nothing to cite: other sources of the run are not references.
+    assert "Third" not in export.report_to_markdown({**report, "ref_ids": "[]"}, sources, PROJECT)
