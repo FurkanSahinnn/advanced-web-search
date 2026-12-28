@@ -1,6 +1,6 @@
 import type { Lang, T } from "./i18n";
 
-const LOCALE: Record<Lang, string> = { tr: "tr-TR", en: "en-US" };
+export const LOCALE: Record<Lang, string> = { tr: "tr-TR", en: "en-US" };
 
 export function formatNumber(n: number, lang: Lang): string {
   return n.toLocaleString(LOCALE[lang]);
@@ -74,13 +74,13 @@ export function parseServerTime(at: string): number {
   return new Date(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`).getTime();
 }
 
-/** "42 s", "3 min 05 s", "1 h 12 min" for something still being timed. */
+/** "42 s", "3 min 5 s", "1 h 12 min" for something that is being timed. */
 export function formatElapsed(ms: number, t: T): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const s = total % 60;
+  const total = Math.max(0, Math.round(ms / 1000));
+  const seconds = t("time.seconds", { n: total % 60 });
   const m = Math.floor(total / 60);
-  if (m < 1) return `${s} ${t("time.s")}`;
-  if (m < 60) return `${m} ${t("time.m")} ${s} ${t("time.s")}`;
+  if (m < 1) return seconds;
+  if (m < 60) return `${m} ${t("time.m")} ${seconds}`;
   return `${Math.floor(m / 60)} ${t("time.h")} ${m % 60} ${t("time.m")}`;
 }
 

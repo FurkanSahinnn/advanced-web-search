@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import * as settingsDict from "./i18n.settings";
+import * as uiDict from "./i18n.ui";
 
 export type Lang = "tr" | "en";
 
@@ -890,8 +891,8 @@ const en: Dict = {
 };
 
 const dicts: Record<Lang, Dict> = {
-  tr: { ...tr, ...settingsDict.tr },
-  en: { ...en, ...settingsDict.en },
+  tr: { ...tr, ...settingsDict.tr, ...uiDict.tr },
+  en: { ...en, ...settingsDict.en, ...uiDict.en },
 };
 
 export type TParams = Record<string, string | number>;

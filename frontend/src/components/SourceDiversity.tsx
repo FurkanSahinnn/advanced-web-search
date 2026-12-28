@@ -1,6 +1,7 @@
 import { useMemo } from "react";
-import { Globe, AlertTriangle } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import type { SourceOut } from "../lib/types";
+import { formatPercent } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import { cn } from "../lib/cn";
 
@@ -49,20 +50,11 @@ function bucketOf(s: SourceOut): string {
   return dom;
 }
 
-// Distinct, readable segment colors for the proportion bar (theme-agnostic so
-// the buckets stay visually separable on either light or dark surfaces).
-const SEGMENT_COLORS = [
-  "var(--color-accent)", "#22a06b", "#d4a72c", "#6b8afd", "#c2618e", "#5cb1c4",
-];
-const OTHER_COLOR = "var(--color-faint)";
-
 interface Diversity {
-  total: number;
   distinct: number;
   topShare: number;
   topBucket: string;
   echo: boolean;
-  segments: { bucket: string; count: number; color: string }[];
 }
 
 function computeDiversity(sources: SourceOut[]): Diversity | null {
@@ -84,93 +76,28 @@ function computeDiversity(sources: SourceOut[]): Diversity | null {
   // Echo-chamber: with enough sources, a single domain dominating the evidence.
   const echo = total >= 4 && topShare >= 0.5;
 
-  const TOP_N = 6;
-  const segments = sorted.slice(0, TOP_N).map(([bucket, count], i) => ({
-    bucket,
-    count,
-    color: SEGMENT_COLORS[i % SEGMENT_COLORS.length],
-  }));
-  const shown = segments.reduce((a, s) => a + s.count, 0);
-  if (total - shown > 0) {
-    segments.push({ bucket: "__other__", count: total - shown, color: OTHER_COLOR });
-  }
-  return { total, distinct, topShare, topBucket, echo, segments };
+  return { distinct, topShare, topBucket, echo };
 }
 
-/**
- * Compact source-diversity strip for the sources pane: distinct-domain count,
- * a proportion bar across the top domains, and an echo-chamber warning when one
- * domain dominates the evidence. Computed entirely client-side from the kept
- * sources — no backend round-trip. Renders nothing for <2 sources.
- */
-export function SourceDiversity({
-  sources,
-  className,
-}: {
-  sources: SourceOut[];
-  className?: string;
-}) {
-  const { t } = useLang();
+/** How many sites the kept sources come from, and a warning when one dominates. */
+export function SourceDiversity({ sources }: { sources: SourceOut[] }) {
+  const { t, lang } = useLang();
   const d = useMemo(() => computeDiversity(sources), [sources]);
-  if (!d) return null;
-
-  const topPct = Math.round(d.topShare * 100);
-  const level = d.echo ? "echo" : d.topShare >= 0.35 ? "mid" : "diverse";
-  const levelColor =
-    level === "echo"
-      ? "var(--color-danger)"
-      : level === "mid"
-        ? "var(--color-fg)"
-        : "var(--color-good)";
-
+  if (!d) return <div className="h-2.5 shrink-0" />;
+  const share = formatPercent(Math.round(d.topShare * 100), lang);
   return (
-    <div
+    <p
       className={cn(
-        "border-b border-[var(--color-border)] px-3 py-2",
-        className,
+        "flex shrink-0 items-start gap-1.5 px-3 py-2 text-xs",
+        d.echo ? "text-[var(--color-warn)]" : "text-[var(--color-muted)]",
       )}
     >
-      <div className="flex items-center gap-1.5 text-[11px]">
-        <Globe size={12} style={{ color: levelColor }} className="shrink-0" />
-        <span className="font-medium text-[var(--color-muted)]">
-          {t("diversity.title")}
-        </span>
-        <span className="text-[var(--color-faint)]">
-          {d.distinct} {t("diversity.domains")} · {d.total} {t("diversity.sources")}
-        </span>
-        <span className="ml-auto truncate text-[var(--color-faint)]" title={d.topBucket}>
-          {t("diversity.top")} {topPct}% {bucketLabel(d.topBucket, t)}
-        </span>
-      </div>
-
-      {/* Proportion bar across the top domains. */}
-      <div
-        className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-surface-2)]"
-        role="img"
-        aria-label={`${t("diversity.title")}: ${d.distinct} ${t("diversity.domains")}, ${t("diversity.top")} ${topPct}% ${bucketLabel(d.topBucket, t)}`}
-      >
-        {d.segments.map((s) => (
-          <div
-            key={s.bucket}
-            style={{ width: `${(s.count / d.total) * 100}%`, background: s.color }}
-            title={`${bucketLabel(s.bucket, t)} · ${s.count}`}
-          />
-        ))}
-      </div>
-
       {d.echo && (
-        <div className="mt-1.5 flex items-start gap-1.5 text-[10px] text-[var(--color-danger)]">
-          <AlertTriangle size={12} className="mt-px shrink-0" />
-          <span>
-            <span className="font-semibold">{t("diversity.echo")}:</span>{" "}
-            {topPct}% {t("diversity.echoFrom")} {bucketLabel(d.topBucket, t)}
-          </span>
-        </div>
+        <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden />
       )}
-    </div>
+      {d.echo
+        ? t("diversity.warn", { share, name: d.topBucket })
+        : t("diversity.line", { n: d.distinct })}
+    </p>
   );
-}
-
-function bucketLabel(bucket: string, t: (k: string) => string): string {
-  return bucket === "__other__" ? t("diversity.other") : bucket;
 }

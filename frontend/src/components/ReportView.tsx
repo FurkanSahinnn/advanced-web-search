@@ -16,9 +16,7 @@ export function ReportView({
   headings,
   streaming,
   note,
-  placeholder,
   reports,
-  activeLang,
   onLangChange,
   conflicts,
   checking,
@@ -34,10 +32,7 @@ export function ReportView({
   streaming: boolean;
   /** One line about what is happening to the report right now. */
   note?: string | null;
-  /** Shown while there is no text at all. */
-  placeholder: ReactNode;
   reports: ReportOut[];
-  activeLang?: string;
   onLangChange: (lang: string) => void;
   conflicts: number;
   checking: boolean;
@@ -93,7 +88,7 @@ export function ReportView({
             className="mb-3 flex flex-wrap gap-1.5"
           >
             {reports.map((r) => {
-              const active = r.language === activeLang;
+              const active = r.language === report?.language;
               return (
                 <button
                   key={r.language}
@@ -114,10 +109,6 @@ export function ReportView({
           </div>
         )}
 
-        {blocks.length === 0 ? (
-          placeholder
-        ) : (
-          <>
             {report && (
               <TrustBar
                 report={report}
@@ -159,8 +150,6 @@ export function ReportView({
             >
               <MarkdownBlocks blocks={blocks} />
             </article>
-          </>
-        )}
       </div>
     </div>
   );

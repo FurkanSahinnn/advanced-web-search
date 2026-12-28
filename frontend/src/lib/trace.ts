@@ -24,6 +24,8 @@ export interface ModelLoad {
 /** One time a node ran; the graph loops back for more sources or a rewrite. */
 export interface StepPass {
   finished: boolean;
+  /** How long it took; null while it runs or when nobody measured. */
+  durationMs: number | null;
   subtopics: number;
   queries: number;
   found: number;
@@ -36,6 +38,8 @@ export interface StepPass {
   degraded: boolean;
   /** Set while a local model is being loaded. */
   loading: ModelLoad | null;
+  /** What has already been counted; the log names a source once per question. */
+  seen: Set<unknown>;
 }
 
 export type StepState =
@@ -59,6 +63,7 @@ const FINISHED = new Set(["finished", "done", "completed"]);
 function newPass(): StepPass {
   return {
     finished: false,
+    durationMs: null,
     subtopics: 0,
     queries: 0,
     found: 0,
@@ -69,6 +74,7 @@ function newPass(): StepPass {
     supported: 0,
     degraded: false,
     loading: null,
+    seen: new Set(),
   };
 }
 
@@ -99,14 +105,18 @@ function count(pass: StepPass, ev: ResearchEvent) {
   if (ev.type !== "log") pass.loading = null;
   switch (ev.type) {
     case "subtopic":
-      pass.subtopics += 1;
+      // The approval step repeats the plan without the questions.
+      if (ev.data.subtopic || ev.node !== "approval") pass.subtopics += 1;
       break;
     case "query":
       pass.queries += 1;
       break;
-    case "source_found":
-      pass.found += 1;
+    case "source_found": {
+      const id = (ev.data.source as { id?: number } | undefined)?.id ?? ev.seq;
+      pass.found += pass.seen.has(id) ? 0 : 1;
+      pass.seen.add(id);
       break;
+    }
     case "source_scored":
       pass.scored += 1;
       if (ev.data.kept) pass.kept += 1;
@@ -154,6 +164,8 @@ export function buildTrace(
     if (!pass) own.push((pass = newPass()));
     if (ev.type === "node_finished") {
       pass.finished = true;
+      if (typeof ev.data.duration_ms === "number")
+        pass.durationMs = ev.data.duration_ms;
       pass.loading = null;
       if (current === node) current = null;
     }
@@ -168,7 +180,7 @@ export function buildTrace(
     const last = own[own.length - 1];
     let state: StepState;
     if (status === "awaiting_approval" && node === "approval") state = "waiting";
-    else if (!last) state = "pending";
+    else if (!last || (status === "queued" && !last.finished)) state = "pending";
     else if (node === current && live) state = "active";
     else if (last.finished || FINISHED.has(status) || (at < 0 && live))
       state = live && at >= 0 && i > at ? "again" : "done";

@@ -1,4 +1,4 @@
-import { formatPublished } from "./format";
+import { formatPublished, LOCALE } from "./format";
 import type { Lang, T } from "./i18n";
 import type { SourceOut } from "./types";
 
@@ -39,4 +39,44 @@ export function sourceMeta(s: SourceOut, lang: Lang, t: T): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/**
+ * Why the ranking kept a source, in the reader's language: its strongest signals
+ * first. (The server's own `why_kept` is a fixed Turkish text.)
+ */
+export function keptReasons(s: SourceOut, lang: Lang, t: T): string[] {
+  const sc = s.score;
+  if (!sc) return [];
+  const cited = s.cited_by_count ?? 0;
+  const strongEvidence = [
+    "meta_analysis",
+    "systematic_review",
+    "rct",
+    "peer_reviewed",
+  ].includes(sc.evidence_type);
+  const reasons: [boolean, number, string][] = [
+    [
+      true,
+      sc.relevance,
+      t(sc.relevance >= 0.66 ? "why.relevance.high" : "why.relevance.mid"),
+    ],
+    [sc.authority >= 0.8, sc.authority, t("why.authority")],
+    [strongEvidence, sc.evidence, sourceType(s, t)],
+    [
+      cited > 0,
+      sc.citation_impact,
+      t("why.cited", { n: cited.toLocaleString(LOCALE[lang]) }),
+    ],
+    [
+      sc.recency >= 0.6 && !!s.published_date,
+      sc.recency,
+      t("why.recent", { date: formatPublished(s.published_date, lang) }),
+    ],
+  ];
+  return reasons
+    .filter(([applies]) => applies)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([, , text]) => text);
 }
