@@ -11,7 +11,13 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from ..config import AGENT_ROLES, CLOUD_DEFAULTS
+from ..llm.model_ids import CLI_PROVIDERS, is_cli, parse_cli
+
+SearchDepth = Literal["quick", "standard", "deep", "exhaustive"]
+RepoDepth = Literal["quick", "standard", "deep"]
 
 # --------------------------------------------------------------------------- #
 # Scoring
@@ -66,7 +72,7 @@ class ProjectCreate(BaseModel):
     title: Optional[str] = None
     language: str = "auto"  # 'auto' | 'tr' | 'en' | ... (search hint)
     report_languages: Optional[list[str]] = None  # report output langs (menu: auto + supported)
-    depth: Optional[str] = None  # quick | standard | deep | exhaustive
+    depth: Optional[SearchDepth] = None
     weights: Optional[ScoreWeights] = None
     require_approval: Optional[bool] = None
 
@@ -257,9 +263,9 @@ class RepoSearchCreate(BaseModel):
     """Create a repo search (F2 smart search) or trending run (F1)."""
     mode: Literal["search", "trending"] = "search"
     query: Optional[str] = None                    # NL query for F2; ignored for trending
-    ui_language: str = "tr"                        # tr | en (card output language)
+    ui_language: Literal["tr", "en"] = "tr"        # card output language
     filters: dict[str, Any] = Field(default_factory=dict)
-    depth: Optional[str] = None                    # quick | standard | deep (repo preset)
+    depth: Optional[RepoDepth] = None              # repo preset
 
 
 class RepoCardOut(BaseModel):
@@ -413,8 +419,17 @@ class ProviderStatus(BaseModel):
 
 
 class LLMStatus(BaseModel):
-    mode: Literal["cloud", "local", "none", "custom"]
+    """What the default model resolves to right now.
+
+    ``mode`` is "none" when it cannot be used; ``note`` then says why:
+    vault_locked | no_key | endpoint_not_configured | ollama_unavailable.
+    (``note`` can also be vault_locked while ``auto`` runs on a lesser backend
+    because the stored cloud keys are locked.)
+    """
+    mode: Literal["cloud", "local", "none", "custom", "cli"]
     active_provider: Optional[str] = None
+    note: Optional[str] = None
+    default_model: Optional[str] = None  # used by every role without an override
     effective_models: ModelMap
     cloud_providers: list[str] = Field(default_factory=list)
     ollama_available: bool = False
@@ -430,8 +445,20 @@ class VaultStatus(BaseModel):
 
 class ActiveLLM(BaseModel):
     """Which LLM backend the user pinned (``auto`` = cloud-if-key-else-local)."""
-    kind: Literal["auto", "cloud", "ollama", "custom"] = "auto"
-    provider: Optional[str] = None  # cloud provider name when kind == "cloud"
+    kind: Literal["auto", "cloud", "ollama", "custom", "cli"] = "auto"
+    provider: Optional[str] = None  # cloud provider, or claude|codex|opencode for "cli"
+    model: Optional[str] = None     # None = the backend's default model
+    effort: Optional[str] = None    # reasoning effort ("cli" only)
+
+    @model_validator(mode="after")
+    def _check_provider(self) -> "ActiveLLM":
+        if self.kind == "cloud" and self.provider not in CLOUD_DEFAULTS:
+            raise ValueError(f"provider must be one of {', '.join(CLOUD_DEFAULTS)}")
+        if self.kind == "cli" and self.provider not in CLI_PROVIDERS:
+            raise ValueError(f"provider must be one of {', '.join(CLI_PROVIDERS)}")
+        if self.kind == "cli" and self.model and ("#" in self.model or is_cli(self.model)):
+            raise ValueError("model must be the CLI's own model name")
+        return self
 
 
 class CustomEndpoint(BaseModel):
@@ -442,6 +469,8 @@ class CustomEndpoint(BaseModel):
 
 
 class SettingsOut(BaseModel):
+    # The user's saved overrides ONLY (null = inherit). What each role really
+    # uses is in ``llm.effective_models``.
     model_map: ModelMap
     weights: ScoreWeights
     require_approval: bool
@@ -473,24 +502,37 @@ class SettingsOut(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    """PATCH body. Absent = unchanged; present and null = reset to the default.
+
+    The same goes for each role inside ``model_map``.
+    """
     model_map: Optional[ModelMap] = None
     weights: Optional[ScoreWeights] = None
     require_approval: Optional[bool] = None
     use_local_llm: Optional[bool] = None
-    keep_threshold: Optional[float] = None
-    max_subtopics: Optional[int] = None
-    results_per_source: Optional[int] = None
-    depth: Optional[str] = None
-    max_research_rounds: Optional[int] = None
-    gap_min_sources: Optional[int] = None
-    query_variants: Optional[int] = None
-    snowball_top_k: Optional[int] = None
+    keep_threshold: Optional[float] = Field(default=None, ge=0, le=1)
+    max_subtopics: Optional[int] = Field(default=None, ge=1)
+    results_per_source: Optional[int] = Field(default=None, ge=1)
+    depth: Optional[SearchDepth] = None
+    max_research_rounds: Optional[int] = Field(default=None, ge=1)
+    gap_min_sources: Optional[int] = Field(default=None, ge=1)
+    query_variants: Optional[int] = Field(default=None, ge=1)
+    snowball_top_k: Optional[int] = Field(default=None, ge=0)
     # LLM provider/endpoint config (non-secret; API keys go via /vault routes).
     active_llm: Optional[ActiveLLM] = None
     ollama_base_url: Optional[str] = None
     local_model: Optional[str] = None
     custom_base_url: Optional[str] = None
     custom_model: Optional[str] = None
+
+    @field_validator("model_map")
+    @classmethod
+    def _check_cli_ids(cls, value: Optional[ModelMap]) -> Optional[ModelMap]:
+        for role in AGENT_ROLES:
+            model = getattr(value, role, None)
+            if is_cli(model) and parse_cli(model) is None:
+                raise ValueError(f"{role}: invalid CLI model id {model!r}")
+        return value
 
 
 # --------------------------------------------------------------------------- #
@@ -503,6 +545,10 @@ EventType = Literal[
     "source_found", "source_scored", "query", "claim", "citation_verified",
     "token", "report", "report_grounding", "report_quality", "run_cost",
     "run_finished", "error", "log",
+    # run_paused {reason, message, provider, resume_at}
+    # llm_warning {kind, message, provider}: a model call failed, the run goes on
+    # report_reset {language}: discard the report text streamed so far
+    "run_paused", "llm_warning", "report_reset",
     # GitHub repo-discovery frames (the repo graph; run_id slot carries search_id):
     "repo_found", "repo_scored", "repo_card", "repo_comparison",
     "rate_limit", "repo_finished",

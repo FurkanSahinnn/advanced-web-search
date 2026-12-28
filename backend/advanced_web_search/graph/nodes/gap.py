@@ -13,7 +13,7 @@ worthwhile and, if so, what that round should do:
     ``snowball_seed_ids`` so the researcher can expand their citations.
 
 Continuation is hard-bounded by ``max_research_rounds`` so the loop always
-terminates. On ANY exception the node returns ``needs_more_research=False`` so
+terminates. On any exception except a blocking LLMError the node returns ``needs_more_research=False`` so
 the graph proceeds straight to synthesis.
 """
 
@@ -24,9 +24,10 @@ from typing import Any
 
 from ...config import depth_preset
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...utils.text import truncate
-from ..events import emit
+from ..events import emit, warn_llm
 
 # Absolute ceiling on the total number of subtopics, so repeated rounds can
 # never let the decomposition grow without bound.
@@ -132,6 +133,7 @@ def _grade_coverage(
 async def gap_analyzer(state: dict) -> dict:
     run_id = state["run_id"]
     emit("node_started", run_id, node="gap_analyzer", message="Analyzing coverage gaps")
+    errors: list[str] = []
 
     try:
         project_id = state["project_id"]
@@ -200,7 +202,7 @@ async def gap_analyzer(state: dict) -> dict:
         # --- 1) build follow-up sub-questions for the biggest gaps ---
         if under_covered and len(subtopics) < _MAX_TOTAL_SUBTOPICS:
             new_nodes = await _propose_followups(
-                state, under_covered, counts, language, grades
+                state, under_covered, counts, language, grades, errors=errors
             )
             if new_nodes:
                 persisted_new = await _persist_new_subtopics(
@@ -221,7 +223,7 @@ async def gap_analyzer(state: dict) -> dict:
             existing_q = {_norm_q(str(s.get("question") or "")) for s in subtopics}
             existing_q |= {_norm_q(str(s.get("question") or "")) for s in updated_subtopics}
             revisions = await _propose_outline_revisions(
-                state, ranked, existing_q, language
+                state, ranked, existing_q, language, errors=errors
             )
             if revisions:
                 persisted_rev = await _persist_new_subtopics(
@@ -288,14 +290,17 @@ async def gap_analyzer(state: dict) -> dict:
             out["subtopics"] = subtopics + updated_subtopics
         if snowball_seed_ids:
             out["snowball_seed_ids"] = snowball_seed_ids
+        if errors:
+            out["errors"] = errors
         return out
     except Exception as exc:  # defensive: any failure ends the loop cleanly
+        reraise_blocking(exc)
         try:
             emit("log", run_id, node="gap_analyzer",
                  message=f"gap_analyzer failed; finalizing: {exc}")
         except Exception:
             pass
-        return {"needs_more_research": False}
+        return {"needs_more_research": False, "errors": [f"gap_analyzer: {exc}"]}
 
 
 async def _propose_followups(
@@ -304,6 +309,8 @@ async def _propose_followups(
     counts: dict[Any, int],
     language: str,
     grades: dict[Any, str] | None = None,
+    *,
+    errors: list[str],
 ) -> list[dict]:
     """Ask the moderator model for 1-3 specific follow-up sub-questions."""
     root_query = state.get("root_query", "")
@@ -351,7 +358,10 @@ async def _propose_followups(
     ]
     try:
         raw = await chat_json("moderator", messages)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="gap_analyzer")
+        errors.append(f"gap_analyzer: chat_json failed: {exc}")
         return []
     items = _coerce_followups(raw)
     valid_parents = {s.get("id") for s in under_covered}
@@ -399,6 +409,8 @@ async def _propose_outline_revisions(
     ranked: list[dict],
     existing_questions: set[str],
     language: str,
+    *,
+    errors: list[str],
 ) -> list[dict]:
     """Dynamic outline revision: propose NET-NEW angles the SOURCES reveal.
 
@@ -448,7 +460,10 @@ async def _propose_outline_revisions(
     ]
     try:
         raw = await chat_json("moderator", messages)
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="gap_analyzer")
+        errors.append(f"gap_analyzer: chat_json failed: {exc}")
         return []
     items = raw.get("add") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
     if not isinstance(items, list):

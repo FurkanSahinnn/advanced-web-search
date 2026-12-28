@@ -66,14 +66,15 @@ LOCAL_MODEL_TIERS: list[dict] = [
 ]
 
 # Cloud "cheap + great" defaults, chosen per provider when a key is present.
-# Strings are litellm model identifiers.
+# Strings are litellm model identifiers. Providers retire models: check the
+# `deprecation_date` in litellm's model map before changing one.
 CLOUD_DEFAULTS: dict[str, str] = {
-    "anthropic": "anthropic/claude-haiku-4-5",
-    "openai": "openai/gpt-4o-mini",
-    "gemini": "gemini/gemini-2.5-flash",
-    "groq": "groq/llama-3.3-70b-versatile",
-    "deepseek": "deepseek/deepseek-chat",
-    "openrouter": "openrouter/anthropic/claude-haiku-4.5",
+    "anthropic": "anthropic/claude-haiku-5-5",
+    "openai": "openai/gpt-6-luna",
+    "gemini": "gemini/gemini-3.8-flash",
+    "groq": "groq/openai/gpt-oss-120b",
+    "deepseek": "deepseek/deepseek-flash",
+    "openrouter": "openrouter/anthropic/claude-haiku-5.5",
 }
 
 # Stronger sibling per provider, used by llm.provider.escalate() to re-verify a
@@ -81,12 +82,12 @@ CLOUD_DEFAULTS: dict[str, str] = {
 # LMs Need Strong Verifiers", 2404.17140). A provider whose default is already
 # its strongest cheap option maps to itself (escalation is then a no-op).
 CLOUD_STRONG: dict[str, str] = {
-    "anthropic": "anthropic/claude-sonnet-4-5",
-    "openai": "openai/gpt-4o",
-    "gemini": "gemini/gemini-2.5-pro",
-    "groq": "groq/llama-3.3-70b-versatile",
-    "deepseek": "deepseek/deepseek-reasoner",
-    "openrouter": "openrouter/anthropic/claude-sonnet-4.5",
+    "anthropic": "anthropic/claude-sonnet-5-6",
+    "openai": "openai/gpt-6.2-sol",
+    "gemini": "gemini/gemini-pro-latest",
+    "groq": "groq/openai/gpt-oss-120b",
+    "deepseek": "deepseek/deepseek-v4-pro",
+    "openrouter": "openrouter/anthropic/claude-sonnet-5.5",
 }
 
 # Default multi-signal source-ranking weights (must sum to ~1.0).
@@ -107,10 +108,10 @@ DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
 #   recursion_depth      -> how many levels the gap loop may add sub-questions
 # ---------------------------------------------------------------------------
 # NOTE on report_max_tokens: this caps the synthesizer's streamed report length.
-# 8000 is chosen to stay within the *output* limit of EVERY default cloud
-# provider so a long report is never rejected with a 400 — DeepSeek's 8192 is
-# the lowest cap among them (Claude Haiku 4.5 allows far more). The old
-# hard-coded 4000 truncated long reports mid-section.
+# 8000 stays within the output limit of common 8K-output models, so a long
+# report is not rejected with a 400. Reasoning models also spend this budget on
+# thinking; llm.provider adds headroom for that on top. The old hard-coded 4000
+# truncated long reports mid-section.
 # Two deeper-quality knobs ride along on the preset (the project's "one user
 # choice drives everything" convention):
 #   self_refine  -> run a reflect-then-revise (Self-Refine) critic pass over the

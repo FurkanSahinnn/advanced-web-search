@@ -18,6 +18,7 @@ from ... import config, github
 from ...config import get_settings
 from ...db import repositories
 from ...llm.provider import begin_cost_capture, reset_cost_capture
+from ..events import begin_run, end_run, failure_frame
 from .builder import get_repo_graph
 from .state import initial_state
 
@@ -151,6 +152,7 @@ async def run_repo_stream(search_id: int) -> AsyncIterator[dict]:
     iterator = graph.astream(inp, run_cfg, stream_mode="custom")
 
     cost_acc = begin_cost_capture()
+    begin_run(search_id)
     cancel_event = asyncio.Event()
     _CANCEL_EVENTS[search_id] = cancel_event
     if await asyncio.to_thread(is_cancelled, search_id):
@@ -182,13 +184,16 @@ async def run_repo_stream(search_id: int) -> AsyncIterator[dict]:
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        await asyncio.to_thread(repositories.set_repo_search_status, search_id, "error", str(exc))
+        frame = failure_frame(search_id, exc)
+        await asyncio.to_thread(
+            repositories.set_repo_search_status, search_id, "error", frame["data"]["message"]
+        )
         try:
             if isinstance(cost_acc, dict) and (cost_acc.get("calls") or 0) > 0:
                 await asyncio.to_thread(repositories.add_repo_search_cost, search_id, cost_acc)
         except Exception:
             pass
-        yield {"type": "error", "run_id": search_id, "data": {"message": str(exc)}}
+        yield frame
         return
     finally:
         cancel_wait.cancel()
@@ -208,6 +213,7 @@ async def run_repo_stream(search_id: int) -> AsyncIterator[dict]:
         # was interrupted (client disconnect) before the finalizer marked it done.
         _IN_FLIGHT.discard(search_id)
         reset_cost_capture()
+        end_run()
 
     # Persist + surface this run's LLM token/cost.
     if isinstance(cost_acc, dict) and (cost_acc.get("calls") or 0) > 0:

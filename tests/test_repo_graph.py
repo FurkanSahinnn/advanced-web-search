@@ -17,6 +17,7 @@ import importlib
 
 from advanced_web_search.graph.repo import builder as repo_builder
 from advanced_web_search.graph.repo import runner as repo_runner
+from advanced_web_search.llm.errors import LLMError
 
 # The nodes package re-exports the node FUNCTIONS (shadowing the submodule
 # attribute), so import the actual modules via importlib to patch their bound
@@ -171,3 +172,33 @@ async def test_trending_is_deterministic_no_llm(repo_seams, monkeypatch):
     assert detail["status"] == "done"
     assert len(detail["cards"]) >= 2
     assert any(f["type"] == "repo_found" for f in frames)
+
+
+async def test_blocking_llm_failure_ends_the_search_with_its_reason(repo_seams, monkeypatch):
+    async def _signed_out(*a, **kw):
+        raise LLMError("auth", "Please sign in again.", provider="codex")
+
+    for node in (planner_node, explainer_node, comparator_node):
+        with monkeypatch.context() as m:
+            m.setattr(node, "chat_json", _signed_out)
+            sid = repo.create_repo_search(mode="search", query="tracing", ui_language="en")
+            frames = await _drain(sid)
+        detail = repo.get_repo_search(sid)
+        assert (detail["status"], detail["error"]) == ("error", "Please sign in again.")
+        assert frames[-1]["type"] == "error"
+        assert frames[-1]["data"]["kind"] == "auth"
+        # What was found before the failure stays available.
+        assert bool(detail["cards"]) == (node is not planner_node)
+
+
+async def test_other_llm_failures_degrade_but_are_shown(repo_seams, monkeypatch):
+    async def _slow(*a, **kw):
+        raise LLMError("timeout", "Too slow.", provider="codex")
+
+    for node in (planner_node, explainer_node, comparator_node):
+        monkeypatch.setattr(node, "chat_json", _slow)
+    sid = repo.create_repo_search(mode="search", query="tracing", ui_language="en")
+    frames = await _drain(sid)
+    assert repo.get_repo_search(sid)["status"] == "done"
+    warnings = [f for f in frames if f["type"] == "llm_warning"]
+    assert [w["data"]["message"] for w in warnings] == ["Too slow."]

@@ -15,8 +15,9 @@ import json
 from typing import Any
 
 from ....db import repositories
+from ....llm.errors import reraise_blocking
 from ....llm.provider import chat_json
-from ...events import emit
+from ...events import emit, warn_llm
 from ..qualifiers import build_qualifiers, trending_queries
 
 
@@ -90,6 +91,8 @@ async def planner(state: dict) -> dict:
             {"role": "user", "content": user},
         ])
     except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="planner")
         errors.append(f"repo_planner: chat_json failed: {exc}")
         raw = None
 

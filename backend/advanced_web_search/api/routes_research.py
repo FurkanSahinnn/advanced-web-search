@@ -11,6 +11,7 @@ from sse_starlette.sse import EventSourceResponse
 from ..config import language_name
 from ..db import repositories
 from ..graph import runner
+from ..llm.errors import LLMError
 from ..llm.provider import chat
 from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, RunOut
 from ..retrieval import vector_store
@@ -159,6 +160,9 @@ async def ask_run(run_id: int, body: AskRequest) -> AskAnswerOut:
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             max_tokens=_ASK_MAX_TOKENS,
         )
+    except LLMError as exc:
+        # "The sources do not answer this" would be the wrong thing to report.
+        raise HTTPException(status_code=502, detail=exc.message) from exc
     except Exception:
         answer = ""
     answer = (answer or "").strip()

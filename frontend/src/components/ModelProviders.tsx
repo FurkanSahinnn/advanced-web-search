@@ -13,7 +13,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { ProbeResult, SettingsOut, SettingsUpdate, TestLLMResult } from "../lib/types";
+import type { ActiveLLM, ProbeResult, SettingsOut, SettingsUpdate, TestLLMResult } from "../lib/types";
 import {
   Card,
   CardContent,
@@ -45,19 +45,20 @@ const CLOUD_LABEL: Record<string, string> = {
   openrouter: "OpenRouter",
 };
 
+// The backend selector's value for a stored selection.
+function backendValue({ kind, provider }: ActiveLLM): string {
+  return provider && (kind === "cloud" || kind === "cli") ? `${kind}:${provider}` : kind;
+}
+
 export function ModelProviders({ settings, t, onChanged }: Props) {
   const vault = settings.vault;
   const cloud = settings.providers.filter((p) => p.kind === "cloud");
   const availableCloud = cloud.filter((p) => p.available);
 
   // --- connection draft (saved together via the section Save button) ---
-  const [activeValue, setActiveValue] = useState<string>(() => {
-    const a = settings.active_llm;
-    if (a.kind === "cloud" && a.provider) return `cloud:${a.provider}`;
-    if (a.kind === "ollama") return "ollama";
-    if (a.kind === "custom") return "custom";
-    return "auto";
-  });
+  const [activeValue, setActiveValue] = useState<string>(() =>
+    backendValue(settings.active_llm),
+  );
   const [useLocalLlm, setUseLocalLlm] = useState(settings.use_local_llm);
   const [ollamaUrl, setOllamaUrl] = useState(settings.ollama_base_url);
   const [localModel, setLocalModel] = useState(settings.local_model ?? "");
@@ -89,16 +90,7 @@ export function ModelProviders({ settings, t, onChanged }: Props) {
   // after a vault/key/connection change, re-sync the connection drafts so the
   // controls reflect the persisted server state instead of going stale.
   useEffect(() => {
-    const a = settings.active_llm;
-    setActiveValue(
-      a.kind === "cloud" && a.provider
-        ? `cloud:${a.provider}`
-        : a.kind === "ollama"
-          ? "ollama"
-          : a.kind === "custom"
-            ? "custom"
-            : "auto",
-    );
+    setActiveValue(backendValue(settings.active_llm));
     setUseLocalLlm(settings.use_local_llm);
     setOllamaUrl(settings.ollama_base_url);
     setLocalModel(settings.local_model ?? "");
@@ -276,7 +268,11 @@ export function ModelProviders({ settings, t, onChanged }: Props) {
       else if (activeValue === "custom") kind = "custom";
 
       const body: SettingsUpdate = {
-        active_llm: { kind, provider },
+        // Keep the chosen model (or CLI) while the backend stays the same.
+        active_llm:
+          activeValue === backendValue(settings.active_llm)
+            ? settings.active_llm
+            : { kind, provider, model: null, effort: null },
         use_local_llm: useLocalLlm,
         ollama_base_url: ollamaUrl.trim(),
         local_model: localModel.trim() || null,
@@ -357,6 +353,9 @@ export function ModelProviders({ settings, t, onChanged }: Props) {
             ))}
             <option value="ollama">{t("settings.backendOllama")}</option>
             <option value="custom">{t("settings.backendCustom")}</option>
+            {activeValue.startsWith("cli:") && (
+              <option value={activeValue}>{activeValue.slice("cli:".length)}</option>
+            )}
           </Select>
         </div>
 

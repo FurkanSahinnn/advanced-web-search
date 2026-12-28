@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import Optional
 
 from fastapi import APIRouter
@@ -14,7 +13,7 @@ from ..db import repositories
 from ..llm import provider as llm_provider
 from ..llm import vault
 from ..llm.hardware import hardware_info
-from ..llm.provider import effective_model_map, llm_status
+from ..llm.provider import llm_status, role_overrides
 from ..models.schemas import (
     ActiveLLM,
     CustomEndpoint,
@@ -42,58 +41,14 @@ async def test_llm_endpoint(body: Optional[TestLLMBody] = None) -> dict:
 
     If ``model`` is given, that exact model id is tested directly (so the UI can
     test an UNSAVED draft model the user just typed); otherwise the saved/effective
-    model for ``role`` is tested. Never raises: any failure (no provider configured,
-    bad model id, timeout, network) is reported as ``ok: false`` + an error message.
+    model for ``role`` is tested. Never raises: any failure is reported as
+    ``ok: false`` + an error message and kind.
     """
     role = (body.role if body else None) or "planner"
-    model_override = (body.model if body else None) or None
-    model_override = model_override.strip() if model_override else None
-    target = model_override or role  # provider.chat() passes a raw model id through unchanged
-
-    # Resolve the active provider + concrete model for reporting.
-    active_provider = None
-    resolved_model = None
-    try:
-        status = await llm_status()
-        active_provider = status.active_provider
-    except Exception:
-        active_provider = None
-    try:
-        resolved_model = model_override or effective_model_map().get(role)
-    except Exception:
-        resolved_model = model_override
-
-    started = time.monotonic()
-    text = ""
-    error: Optional[str] = None
-    try:
-        text = await asyncio.wait_for(
-            llm_provider.chat(
-                target,
-                [{"role": "user", "content": "Reply with the single word OK."}],
-                max_tokens=5,
-            ),
-            timeout=25,
-        )
-    except asyncio.TimeoutError:
-        error = "timeout: the model did not respond within 25s"
-    except Exception as exc:  # never raise out of this endpoint
-        error = str(exc) or exc.__class__.__name__
-
-    latency_ms = int((time.monotonic() - started) * 1000)
-    sample = (text or "").strip()
-    ok = bool(sample)
-    if not ok and error is None:
-        error = "empty response (no model configured or model returned nothing)"
-
-    return {
-        "ok": ok,
-        "provider": active_provider,
-        "model": resolved_model,
-        "latency_ms": latency_ms,
-        "sample": sample[:40],
-        "error": error,
-    }
+    target = ((body.model if body else None) or "").strip() or role
+    model = await asyncio.to_thread(llm_provider.resolve, target)
+    result = await llm_provider.probe_model(model)
+    return {**result, "provider": llm_provider.provider_label(model) or None, "model": model}
 
 
 def _build_providers(llm: LLMStatus) -> list[ProviderStatus]:
@@ -165,7 +120,7 @@ async def _settings_payload() -> SettingsOut:
     settings = get_settings()
 
     (
-        stored_model_map,
+        overrides,
         stored_weights,
         stored_require_approval,
         stored_use_local_llm,
@@ -178,7 +133,7 @@ async def _settings_payload() -> SettingsOut:
         stored_query_variants,
         stored_snowball_top_k,
     ) = await asyncio.gather(
-        asyncio.to_thread(repositories.get_setting, "model_map"),
+        asyncio.to_thread(role_overrides),
         asyncio.to_thread(repositories.get_setting, "weights"),
         asyncio.to_thread(repositories.get_setting, "require_approval"),
         asyncio.to_thread(repositories.get_setting, "use_local_llm"),
@@ -191,12 +146,6 @@ async def _settings_payload() -> SettingsOut:
         asyncio.to_thread(repositories.get_setting, "query_variants"),
         asyncio.to_thread(repositories.get_setting, "snowball_top_k"),
     )
-
-    # model_map: effective defaults overlaid with persisted per-role overrides.
-    merged_map = dict(effective_model_map())
-    if stored_model_map:
-        merged_map.update({k: v for k, v in stored_model_map.items() if v})
-    model_map = ModelMap(**{k: v for k, v in merged_map.items() if k in ModelMap.model_fields})
 
     weights = ScoreWeights(**(stored_weights or DEFAULT_SCORE_WEIGHTS))
 
@@ -241,7 +190,7 @@ async def _settings_payload() -> SettingsOut:
 
     ce = cfg["custom_endpoint"]
     return SettingsOut(
-        model_map=model_map,
+        model_map=ModelMap(**overrides),
         weights=weights,
         require_approval=require_approval,
         use_local_llm=use_local_llm,
@@ -258,10 +207,7 @@ async def _settings_payload() -> SettingsOut:
         llm=llm,
         providers=providers,
         vault=VaultStatus(**cfg["vault"]),
-        active_llm=ActiveLLM(
-            kind=cfg["active_llm"].get("kind", "auto"),
-            provider=cfg["active_llm"].get("provider"),
-        ),
+        active_llm=ActiveLLM(**cfg["active_llm"]),
         custom_endpoint=CustomEndpoint(
             base_url=ce.get("base_url") or None,
             model=ce.get("model") or None,
@@ -279,54 +225,67 @@ async def get_settings_endpoint() -> SettingsOut:
     return await _settings_payload()
 
 
-@router.patch("/settings", response_model=SettingsOut)
-async def update_settings_endpoint(body: SettingsUpdate) -> SettingsOut:
-    async def _set(key: str, value) -> None:
-        await asyncio.to_thread(repositories.set_setting, key, value)
+# Settings stored as-is under their own name; null deletes the row, which brings
+# back the built-in/env default.
+_PLAIN_SETTINGS = (
+    "require_approval", "use_local_llm", "keep_threshold", "max_subtopics",
+    "results_per_source", "depth", "max_research_rounds", "gap_min_sources",
+    "query_variants", "snowball_top_k",
+)
 
-    if body.model_map is not None:
-        await _set("model_map", body.model_map.model_dump(exclude_none=True))
-    if body.weights is not None:
-        await _set("weights", body.weights.model_dump())
-    if body.require_approval is not None:
-        await _set("require_approval", bool(body.require_approval))
-    if body.use_local_llm is not None:
-        await _set("use_local_llm", bool(body.use_local_llm))
-    if body.keep_threshold is not None:
-        await _set("keep_threshold", float(body.keep_threshold))
-    if body.max_subtopics is not None:
-        await _set("max_subtopics", int(body.max_subtopics))
-    if body.results_per_source is not None:
-        await _set("results_per_source", int(body.results_per_source))
-    if body.depth is not None:
-        await _set("depth", str(body.depth))
-    if body.max_research_rounds is not None:
-        await _set("max_research_rounds", int(body.max_research_rounds))
-    if body.gap_min_sources is not None:
-        await _set("gap_min_sources", int(body.gap_min_sources))
-    if body.query_variants is not None:
-        await _set("query_variants", int(body.query_variants))
-    if body.snowball_top_k is not None:
-        await _set("snowball_top_k", int(body.snowball_top_k))
+
+def _merge_role_overrides(update: Optional[ModelMap]) -> None:
+    """Apply a partial role map: null clears a role, absent roles stay as they are."""
+    merged = role_overrides() if update is not None else {}
+    for role in update.model_fields_set if update is not None else ():
+        model = (getattr(update, role) or "").strip()
+        if model:
+            merged[role] = model
+        else:
+            merged.pop(role, None)
+    if merged:
+        repositories.set_setting("model_map", merged)
+    else:
+        repositories.delete_setting("model_map")
+
+
+def _apply_settings(body: SettingsUpdate) -> None:
+    sent = body.model_fields_set
+    for key in _PLAIN_SETTINGS:
+        if key not in sent:
+            continue
+        value = getattr(body, key)
+        if value is None:
+            repositories.delete_setting(key)
+        else:
+            repositories.set_setting(key, value)
+    if "weights" in sent:
+        if body.weights is None:
+            repositories.delete_setting("weights")
+        else:
+            repositories.set_setting("weights", body.weights.model_dump())
+    if "model_map" in sent:
+        _merge_role_overrides(body.model_map)
 
     # LLM provider/endpoint config (non-secret). API keys never travel here —
     # they go through the dedicated /settings/provider-key vault route.
-    if body.active_llm is not None:
-        await asyncio.to_thread(
-            vault.set_active_llm, body.active_llm.kind, body.active_llm.provider
-        )
-    if body.ollama_base_url is not None:
-        await asyncio.to_thread(vault.set_ollama_base_url, body.ollama_base_url)
-    if body.local_model is not None:
-        await asyncio.to_thread(vault.set_local_model, body.local_model)
-    if body.custom_base_url is not None or body.custom_model is not None:
-        cur = await asyncio.to_thread(vault.current_custom_endpoint)
-        await asyncio.to_thread(
-            vault.set_custom_endpoint,
-            body.custom_base_url if body.custom_base_url is not None else cur.get("base_url"),
-            body.custom_model if body.custom_model is not None else cur.get("model"),
+    if "active_llm" in sent:
+        vault.set_active_llm(**(body.active_llm or ActiveLLM()).model_dump())
+    if "ollama_base_url" in sent:
+        vault.set_ollama_base_url(body.ollama_base_url)
+    if "local_model" in sent:
+        vault.set_local_model(body.local_model)
+    if sent & {"custom_base_url", "custom_model"}:
+        cur = vault.current_custom_endpoint()
+        vault.set_custom_endpoint(
+            body.custom_base_url if "custom_base_url" in sent else cur["base_url"],
+            body.custom_model if "custom_model" in sent else cur["model"],
         )
 
+
+@router.patch("/settings", response_model=SettingsOut)
+async def update_settings_endpoint(body: SettingsUpdate) -> SettingsOut:
+    await asyncio.to_thread(_apply_settings, body)
     return await _settings_payload()
 
 

@@ -35,6 +35,7 @@ from ..llm.provider import (
     reset_cost_capture,
 )
 from .builder import get_compiled_graph
+from .events import begin_run, end_run, failure_frame
 from .state import initial_state
 
 # run_id -> ApprovalDecision-shaped dict, consumed on the next resume.
@@ -179,6 +180,12 @@ async def run_stream(run_id: int) -> AsyncIterator[dict]:
         yield {"type": "run_finished", "run_id": run_id, "data": {"status": "cancelled"}}
         return
 
+    # A failed run is terminal too. Its checkpoint still has a pending node, which
+    # the PAUSED branch below would mistake for the approval gate.
+    if run.get("status") == "error":
+        yield {"type": "error", "run_id": run_id, "data": {"message": run.get("error")}}
+        return
+
     cfg_dict = await asyncio.to_thread(_effective_config)
 
     graph = await get_compiled_graph()
@@ -278,6 +285,7 @@ async def run_stream(run_id: int) -> AsyncIterator[dict]:
     # tasks copy the current context at creation), so we can persist a run total
     # afterward without threading run_id through every chat() call.
     cost_acc = begin_cost_capture()
+    begin_run(run_id)
 
     cancel_event = asyncio.Event()
     _CANCEL_EVENTS[run_id] = cancel_event
@@ -320,7 +328,12 @@ async def run_stream(run_id: int) -> AsyncIterator[dict]:
         # The SSE client disconnected (uvicorn cancelled us): clean up quietly.
         raise
     except Exception as exc:
-        await asyncio.to_thread(repositories.set_run_status, run_id, "error", str(exc))
+        # Includes blocking LLMErrors (signed out, limit reached, ...) that the
+        # nodes let through on purpose.
+        frame = failure_frame(run_id, exc)
+        await asyncio.to_thread(
+            repositories.set_run_status, run_id, "error", frame["data"]["message"]
+        )
         # Persist whatever LLM cost was already spent before the crash (cost_acc
         # survives — reset_cost_capture only detaches the contextvar). Best-effort.
         try:
@@ -328,7 +341,7 @@ async def run_stream(run_id: int) -> AsyncIterator[dict]:
                 await asyncio.to_thread(repositories.add_run_cost, run_id, cost_acc)
         except Exception:
             pass
-        yield {"type": "error", "run_id": run_id, "data": {"message": str(exc)}}
+        yield frame
         return
     finally:
         cancel_wait.cancel()
@@ -355,6 +368,7 @@ async def run_stream(run_id: int) -> AsyncIterator[dict]:
         # Detach the accumulator so any out-of-run completion (e.g. a Settings
         # probe) doesn't record into a finished run's totals.
         reset_cost_capture()
+        end_run()
 
     # Persist + surface this pass's LLM token/cost. Additive, so a HITL run that
     # streams twice accumulates the paused pass's planner/moderator cost too.

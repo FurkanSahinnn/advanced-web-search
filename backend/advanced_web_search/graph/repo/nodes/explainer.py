@@ -15,9 +15,11 @@ import json
 from typing import Any
 
 from ....db import repositories
+from ....llm.errors import reraise_blocking
 from ....llm.provider import chat_json
+from ....utils.aio import gather_or_cancel
 from ....utils.text import truncate
-from ...events import emit
+from ...events import emit, warn_llm
 
 _README_CONTEXT_CHARS = 3500  # README slice handed to the card LLM
 _CARD_FIELDS = ("summary", "problem", "how", "when_to_use", "maturity", "why_relevant")
@@ -36,7 +38,7 @@ def _coerce_card(raw: Any) -> dict:
     return {k: str(raw.get(k) or "").strip() for k in _CARD_FIELDS}
 
 
-async def _card_for(repo: dict, *, intent: str, lang_name: str) -> dict:
+async def _card_for(repo: dict, *, intent: str, lang_name: str, errors: list[str]) -> dict:
     name = repo.get("full_name") or ""
     readme = truncate(repo.get("readme_excerpt") or "", _README_CONTEXT_CHARS)
     meta = (
@@ -66,7 +68,10 @@ async def _card_for(repo: dict, *, intent: str, lang_name: str) -> dict:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ])
-    except Exception:
+    except Exception as exc:
+        reraise_blocking(exc)
+        warn_llm(exc, node="explainer")
+        errors.append(f"explainer[{name}]: {exc}")
         raw = None
     fields = _coerce_card(raw)
 
@@ -96,17 +101,22 @@ async def explainer(state: dict) -> dict:
         emit("node_finished", search_id, node="explainer")
         return {"cards": []}
 
-    async def _one(idx: int, repo: dict) -> tuple[int, dict]:
-        card = await _card_for(repo, intent=intent, lang_name=lang_name)
+    done: dict[int, dict] = {}
+
+    async def _one(idx: int, repo: dict) -> None:
+        card = await _card_for(repo, intent=intent, lang_name=lang_name, errors=errors)
         card["ord"] = int(repo.get("ord", idx) or idx)
         emit("repo_card", search_id, node="explainer", card=card)
-        return idx, card
+        done[idx] = card
 
+    failure: Exception | None = None
     try:
-        results = await asyncio.gather(*[_one(i, r) for i, r in enumerate(ranked)])
+        await gather_or_cancel(*[_one(i, r) for i, r in enumerate(ranked)])
     except Exception as exc:
         errors.append(f"explainer: card generation failed: {exc}")
-        results = [(i, r) for i, r in enumerate(ranked)]
+        failure = exc
+    # Repos without an explanation are still useful results.
+    results = [(i, done.get(i, r)) for i, r in enumerate(ranked)]
 
     cards = [c for _, c in sorted(results, key=lambda t: t[1].get("ord", t[0]))]
 
@@ -116,6 +126,7 @@ async def explainer(state: dict) -> dict:
         await asyncio.to_thread(repositories.replace_repo_cards, search_id, cards)
     except Exception as exc:
         errors.append(f"explainer: persist cards failed: {exc}")
+    reraise_blocking(failure)
 
     emit("node_finished", search_id, node="explainer")
     out: dict = {"cards": cards}

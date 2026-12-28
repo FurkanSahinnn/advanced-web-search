@@ -165,11 +165,33 @@ export interface AskAnswer {
   created_at?: string | null;
 }
 
+export type RunState =
+  | "created"
+  | "running"
+  | "awaiting_approval"
+  | "paused"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type PauseReason =
+  | "auth"
+  | "rate_limit"
+  | "not_installed"
+  | "unavailable"
+  | "interrupted";
+
 export interface RunOut {
   id: number;
   project_id: number;
   thread_id: string;
-  status: string;
+  status: RunState;
+  // Why a paused run stopped and, for a usage limit, when it can go on (ISO UTC).
+  pause_reason?: PauseReason | null;
+  pause_message?: string | null;
+  resume_at?: string | null;
+  // The settings this run was started with (depth, weights, report languages…).
+  config?: Record<string, unknown> | null;
   error: string | null;
   started_at: string;
   finished_at: string | null;
@@ -228,11 +250,32 @@ export interface ProviderStatus {
   key_hint?: string | null; // last 4 chars when knowable
 }
 
-export type LLMMode = "cloud" | "local" | "none" | "custom";
+export type LLMMode = "cloud" | "local" | "none" | "custom" | "cli";
+
+// Why the default model cannot be used (mode "none"), or, with `auto`, that a
+// lesser backend is in use because the stored cloud keys are locked.
+export type LLMStatusNote =
+  | "vault_locked"
+  | "no_key"
+  | "endpoint_not_configured"
+  | "ollama_unavailable";
+
+export type LLMErrorKind =
+  | "auth"
+  | "rate_limit"
+  | "timeout"
+  | "not_installed"
+  | "unavailable"
+  | "bad_request"
+  | "server"
+  | "unknown";
 
 export interface LLMStatus {
   mode: LLMMode;
   active_provider: string | null;
+  note: LLMStatusNote | null;
+  // Used by every role that has no override of its own.
+  default_model: string | null;
   effective_models: ModelMap;
   cloud_providers: string[];
   ollama_available: boolean;
@@ -260,11 +303,78 @@ export interface VaultStatus {
   providers: string[]; // cloud provider names with a stored key
 }
 
-export type ActiveLLMKind = "auto" | "cloud" | "ollama" | "custom";
+export type ActiveLLMKind = "auto" | "cloud" | "ollama" | "custom" | "cli";
 
 export interface ActiveLLM {
   kind: ActiveLLMKind;
+  // Cloud provider name, or the CLI id when kind is "cli".
   provider: string | null;
+  model: string | null; // null = the backend's default model
+  effort: string | null; // "cli" only
+}
+
+// ----- Agent CLIs installed on this computer -----
+
+export type CliId = "claude" | "codex" | "opencode";
+
+export type CliState =
+  | "checking"
+  | "not_installed"
+  | "signed_out"
+  | "ready"
+  | "limit_reached"
+  | "error"
+  | "unreachable";
+
+export interface CliModelInfo {
+  id: string; // the CLI's own model name, without the "cli/..." prefix
+  label: string;
+  efforts: string[];
+  default_effort: string | null;
+  is_default: boolean;
+}
+
+export interface CliLimit {
+  id: string;
+  label: string;
+  used_percent: number;
+  resets_at: string | null; // ISO UTC
+}
+
+export type CliPresetName = "balanced" | "best" | "economical";
+
+export interface CliProviderStatus {
+  id: CliId;
+  label: string;
+  state: CliState;
+  version: string | null;
+  path: string | null;
+  path_source: "custom" | "known" | "path" | null;
+  custom_path: string | null;
+  config_dir: string | null;
+  account: string | null;
+  plan: string | null;
+  models: CliModelInfo[];
+  limits: CliLimit[];
+  searched_paths: string[];
+  login_command: string;
+  install_command: string;
+  error: string | null;
+  checked_at: string | null;
+  // Full model ids ("cli/<id>/<model>#<effort>") per role.
+  presets: Record<CliPresetName, Partial<Record<keyof ModelMap, string>>>;
+}
+
+// PATCH /settings/cli-providers/{id}; null clears.
+export interface CliProviderUpdate {
+  path?: string | null;
+  config_dir?: string | null;
+}
+
+// POST /settings/cli-providers/{id}/test
+export interface CliTestRequest {
+  model?: string | null;
+  effort?: string | null;
 }
 
 export interface CustomEndpoint {
@@ -274,6 +384,8 @@ export interface CustomEndpoint {
 }
 
 export interface SettingsOut {
+  // The saved per-role overrides only (null = inherit). What each role really
+  // uses is in llm.effective_models.
   model_map: ModelMap;
   weights: ScoreWeights;
   require_approval: boolean;
@@ -307,6 +419,7 @@ export interface TestLLMResult {
   latency_ms: number;
   sample: string;
   error: string | null;
+  kind?: LLMErrorKind | null;
 }
 
 // Result of a live credential / endpoint probe (Verify / Test buttons).
@@ -315,12 +428,15 @@ export interface ProbeResult {
   latency_ms: number;
   sample: string;
   error: string | null;
+  kind?: LLMErrorKind | null;
 }
 
 // Vault mutation result ({ok, error}) — shared by setup/unlock/change/etc.
 export interface VaultResult {
   ok: boolean;
   error?: string | null;
+  // Stored keys that can no longer be decrypted (unlock / change password).
+  corrupt_entries?: string[];
 }
 
 export interface SetKeyResult {
@@ -330,21 +446,23 @@ export interface SetKeyResult {
   error: string | null;
 }
 
+// PATCH /settings. Absent = unchanged; null = clear / back to the default.
+// The same goes for each role inside model_map.
 export interface SettingsUpdate {
-  model_map?: Partial<ModelMap>;
-  weights?: ScoreWeights;
-  require_approval?: boolean;
-  use_local_llm?: boolean;
-  keep_threshold?: number;
-  max_subtopics?: number;
-  results_per_source?: number;
-  depth?: string;
-  max_research_rounds?: number;
-  gap_min_sources?: number;
-  query_variants?: number;
-  snowball_top_k?: number;
-  active_llm?: ActiveLLM;
-  ollama_base_url?: string;
+  model_map?: Partial<ModelMap> | null;
+  weights?: ScoreWeights | null;
+  require_approval?: boolean | null;
+  use_local_llm?: boolean | null;
+  keep_threshold?: number | null;
+  max_subtopics?: number | null;
+  results_per_source?: number | null;
+  depth?: SearchDepth | null;
+  max_research_rounds?: number | null;
+  gap_min_sources?: number | null;
+  query_variants?: number | null;
+  snowball_top_k?: number | null;
+  active_llm?: ActiveLLM | null;
+  ollama_base_url?: string | null;
   local_model?: string | null;
   custom_base_url?: string | null;
   custom_model?: string | null;
@@ -398,6 +516,9 @@ export type EventType =
   | "run_finished"
   | "error"
   | "log"
+  | "run_paused"
+  | "llm_warning"
+  | "report_reset"
   // GitHub repo-discovery frames (run_id slot carries search_id):
   | "repo_found"
   | "repo_scored"
@@ -424,6 +545,39 @@ export type NodeName =
   | "synthesizer"
   | "verifier"
   | "finalizer";
+
+// Payloads (`ResearchEvent.data`) of the events around model failures.
+export interface RunPausedData {
+  reason: PauseReason;
+  message: string;
+  provider: string | null;
+  resume_at: string | null;
+}
+
+export interface LLMWarningData {
+  kind: LLMErrorKind;
+  message: string;
+  provider: string;
+}
+
+// The client discards the report text streamed so far for this language.
+export interface ReportResetData {
+  language: string;
+}
+
+// `error` event. Everything but the message is absent for non-model failures
+// and when an already failed run is reopened.
+export interface RunErrorData {
+  message: string | null;
+  kind?: LLMErrorKind;
+  provider?: string;
+  resets_at?: string | null;
+}
+
+// POST /runs/{id}/resume
+export interface ResumeRequest {
+  active_llm?: ActiveLLM | null;
+}
 
 export interface ResearchEvent {
   type: EventType;

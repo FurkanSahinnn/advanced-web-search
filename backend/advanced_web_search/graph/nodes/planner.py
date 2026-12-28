@@ -14,9 +14,10 @@ import json
 from typing import Any
 
 from ...db import repositories
+from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...utils.text import detect_language, truncate
-from ..events import emit
+from ..events import emit, warn_llm
 
 
 async def planner(state: dict) -> dict:
@@ -65,7 +66,9 @@ async def planner(state: dict) -> dict:
     raw: Any = None
     try:
         raw = await chat_json("planner", messages)
-    except Exception as exc:  # defensive: never crash the run
+    except Exception as exc:  # defensive: degrade to researching the root question
+        reraise_blocking(exc)
+        warn_llm(exc, node="planner")
         errors.append(f"planner: chat_json failed: {exc}")
         raw = None
 
