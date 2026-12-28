@@ -1,5 +1,7 @@
 import {
+  createContext,
   memo,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -70,6 +72,48 @@ function headings(id?: string): Components {
   return { h1: make("h1"), h2: make("h2"), h3: make("h3"), h4: make("h4") };
 }
 
+const InLink = createContext(false);
+
+function ExternalLink({
+  href,
+  children,
+}: {
+  href?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="text-[var(--color-accent-text)] underline decoration-[color-mix(in_srgb,currentColor_45%,transparent)] underline-offset-2 hover:decoration-current"
+    >
+      <InLink value={true}>{children}</InLink>
+    </a>
+  );
+}
+
+/**
+ * Only images that need no other server are shown. A hostile page can make the
+ * model write an image whose address carries text of the report, and the browser
+ * would send it off without a click. Such an image becomes a link.
+ */
+function Image({ src, alt }: { src?: string; alt?: string }) {
+  const inLink = useContext(InLink);
+  const url =
+    src && URL.canParse(src, location.href)
+      ? new URL(src, location.href)
+      : null;
+  if (!url) return alt;
+  // react-markdown has already removed data: and blob: addresses.
+  if (url.origin === location.origin)
+    return (
+      <img src={src} alt={alt ?? ""} loading="lazy" className="max-w-full" />
+    );
+  const label = alt?.trim() || url.host;
+  return inLink ? label : <ExternalLink href={url.href}>{label}</ExternalLink>;
+}
+
 const COMPONENTS: Components = {
   ...headings(),
   p: ({ children }) => <p className="my-4">{children}</p>,
@@ -88,14 +132,7 @@ const COMPONENTS: Components = {
   ),
   li: ({ children }) => <li className="pl-1 [&>p]:my-1.5">{children}</li>,
   a: ({ href, children }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer noopener"
-      className="text-[var(--color-accent-text)] underline decoration-[color-mix(in_srgb,currentColor_45%,transparent)] underline-offset-2 hover:decoration-current"
-    >
-      {children}
-    </a>
+    <ExternalLink href={href}>{children}</ExternalLink>
   ),
   blockquote: ({ children }) => (
     <blockquote className="my-4 border-l-2 border-[var(--color-border-strong)] pl-4 text-[var(--color-muted)]">
@@ -147,9 +184,7 @@ const COMPONENTS: Components = {
     </td>
   ),
   hr: () => <hr className="my-8 border-[var(--color-border)]" />,
-  img: ({ src, alt }) => (
-    <img src={src} alt={alt ?? ""} loading="lazy" className="max-w-full" />
-  ),
+  img: ({ src, alt }) => <Image src={src} alt={alt} />,
 };
 // Not an HTML element, so the types do not know it; see remarkCitations.
 (COMPONENTS as Record<string, unknown>)["cite-ref"] = CiteRef;
@@ -165,8 +200,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   rehype: RehypePlugins;
 }) {
   const components = useMemo<Components>(
-    () =>
-      headingId ? { ...COMPONENTS, ...headings(headingId) } : COMPONENTS,
+    () => (headingId ? { ...COMPONENTS, ...headings(headingId) } : COMPONENTS),
     [headingId],
   );
   return (
