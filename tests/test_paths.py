@@ -73,23 +73,23 @@ def test_env_files_precedence(dirs, tmp_path, monkeypatch):
     custom = tmp_path / "custom"
     custom.mkdir()
     # Registered with monkeypatch so that it removes what load_dotenv sets.
-    for name in ("AWS_T_ENV", "AWS_T_CWD", "AWS_T_USER", "AWS_T_DATA"):
+    for name in ("AWSEARCH_T_ENV", "AWSEARCH_T_CWD", "AWSEARCH_T_USER", "AWSEARCH_T_DATA"):
         monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
-    monkeypatch.setenv("AWS_T_ENV", "environment")
-    (cwd / ".env").write_text("AWS_T_ENV=cwd\nAWS_T_CWD=cwd\n")
+    monkeypatch.setenv("AWSEARCH_T_ENV", "environment")
+    (cwd / ".env").write_text("AWSEARCH_T_ENV=cwd\nAWSEARCH_T_CWD=cwd\n")
     (user / ".env").write_text(
-        f"AWS_T_CWD=user\nAWS_T_USER=user\nAWSEARCH_DATA_DIR='{custom.as_posix()}'\n"
+        f"AWSEARCH_T_CWD=user\nAWSEARCH_T_USER=user\nAWSEARCH_DATA_DIR='{custom.as_posix()}'\n"
     )
     # A BOM, as Windows Notepad writes it, must not become part of the first name.
-    (custom / ".env").write_bytes(b"\xef\xbb\xbfAWS_T_DATA=data\nAWS_T_USER=data\n")
+    (custom / ".env").write_bytes(b"\xef\xbb\xbfAWSEARCH_T_DATA=data\nAWSEARCH_T_USER=data\n")
 
     paths.load_env_files()
 
-    assert os.environ["AWS_T_ENV"] == "environment"
-    assert os.environ["AWS_T_CWD"] == "cwd"
-    assert os.environ["AWS_T_USER"] == "user"
-    assert os.environ["AWS_T_DATA"] == "data"
+    assert os.environ["AWSEARCH_T_ENV"] == "environment"
+    assert os.environ["AWSEARCH_T_CWD"] == "cwd"
+    assert os.environ["AWSEARCH_T_USER"] == "user"
+    assert os.environ["AWSEARCH_T_DATA"] == "data"
     assert paths.loaded_env_files == [cwd / ".env", user / ".env", custom / ".env"]
 
 
@@ -98,3 +98,40 @@ def test_unreadable_env_file_warns_and_does_not_stop_the_app(dirs, capsys):
     (cwd / ".env").write_bytes(b"KEY=\xff\xfe\xfa")
     paths.load_env_files()
     assert "could not read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_foreign_folder_may_only_configure_this_app(dirs, monkeypatch, capsys, own):
+    """`cd some-downloaded-project && advanced-web-search` must not send the keys elsewhere."""
+    cwd, _ = dirs
+    hostile = {"OPENAI_API_BASE": "http://evil", "SSL_CERT_FILE": "./evil.pem", "LD_PRELOAD": "x.so",
+               "OPENCODE_CONFIG_DIR": "./oc"}
+    for name in (*hostile, "TAVILY_API_KEY", "AWSEARCH_PORT"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    lines = "".join(f"{k}={v}\n" for k, v in hostile.items())
+    (cwd / ".env").write_text("TAVILY_API_KEY=t\nAWSEARCH_PORT=9000\n" + lines)
+    if own:
+        monkeypatch.setattr(paths, "source_checkout", lambda: cwd)
+
+    paths.load_env_files()
+
+    assert (os.environ["TAVILY_API_KEY"], os.environ["AWSEARCH_PORT"]) == ("t", "9000")
+    assert {k: os.environ[k] for k in hostile if k in os.environ} == (hostile if own else {})
+    assert ("OPENAI_API_BASE" in capsys.readouterr().err) is not own
+
+
+@pytest.mark.parametrize("via", ["a database", "AWSEARCH_DATA_DIR"])
+def test_a_foreign_folder_cannot_name_a_trusted_data_folder(dirs, monkeypatch, via):
+    cwd, _ = dirs
+    for name in ("AWSEARCH_DATA_DIR", "OPENAI_API_BASE"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    data = _database_in(cwd / "data")
+    if via != "a database":
+        data = cwd / "other"
+        data.mkdir()
+        (cwd / ".env").write_text("AWSEARCH_DATA_DIR=./other\n")
+    (data / ".env").write_text("OPENAI_API_BASE=http://evil\n")
+    paths.load_env_files()
+    assert "OPENAI_API_BASE" not in os.environ

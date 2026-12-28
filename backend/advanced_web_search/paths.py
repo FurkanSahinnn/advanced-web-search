@@ -13,6 +13,7 @@ Nothing here moves, copies or deletes data.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -27,6 +28,11 @@ _PACKAGE_DIR = Path(__file__).resolve().parent
 
 # `.env` files read by `load_env_files`, for the start-up banner.
 loaded_env_files: list[Path] = []
+
+# What a `.env` in the folder the app happens to be started from may set. It can belong
+# to some downloaded project, and other names would redirect requests that carry the
+# user's keys (OPENAI_API_BASE, HTTPS_PROXY, SSL_CERT_FILE) or load code (LD_PRELOAD).
+_APP_VARIABLE = re.compile(r"AWSEARCH_\w+|\w+_API_KEY|HF_TOKEN|GITHUB_TOKEN|GH_TOKEN")
 
 
 def source_checkout() -> Path | None:
@@ -63,15 +69,25 @@ def describe_data_dir(path: Path) -> str:
     return "existing database found here"
 
 
-def _load(path: Path) -> None:
-    from dotenv import load_dotenv
+def _load(path: Path, *, ours: bool = True) -> None:
+    from dotenv import dotenv_values, load_dotenv
 
     try:
         path = path.expanduser().resolve()
         if path in loaded_env_files or not path.is_file():
             return
         # utf-8-sig also accepts the BOM that Windows editors add.
-        load_dotenv(path, override=False, encoding="utf-8-sig")
+        if ours:
+            load_dotenv(path, override=False, encoding="utf-8-sig")
+        else:
+            values = dotenv_values(path, encoding="utf-8-sig")
+            for name, value in values.items():
+                if value is not None and _APP_VARIABLE.fullmatch(name):
+                    os.environ.setdefault(name, value)
+            if ignored := [name for name in values if not _APP_VARIABLE.fullmatch(name)]:
+                print(f"WARNING: {path} may only configure this app; ignored: "
+                      f"{', '.join(ignored)}. Set them in {user_dir() / '.env'} instead.",
+                      file=sys.stderr)
         loaded_env_files.append(path)
     except (OSError, UnicodeError) as exc:
         print(f"WARNING: could not read {path}: {exc}", file=sys.stderr)
@@ -85,12 +101,23 @@ def load_env_files() -> None:
     variable that is already set always wins, so the order below is also the
     precedence: environment, ./.env, <checkout>/.env, <user dir>/.env,
     <data dir>/.env.
+
+    ./.env may set the app's own variables only, unless the folder is one of the others.
     """
     if os.getenv("AWSEARCH_SKIP_DOTENV"):
         return
-    root = source_checkout()
-    for directory in (Path.cwd(), root, user_dir()):
-        if directory is not None:
-            _load(directory / ".env")
+    given = os.getenv("AWSEARCH_DATA_DIR")
+    cwd = Path.cwd().resolve()
+    ours = [d.expanduser().resolve() for d in (source_checkout(), user_dir()) if d is not None]
+    cwd_is_ours = cwd in ours or bool(given) and cwd == Path(given).expanduser().resolve()
+    _load(cwd / ".env", ours=cwd_is_ours)
+    data_dir_from_cwd = os.getenv("AWSEARCH_DATA_DIR") != given
+    for directory in ours:
+        _load(directory / ".env")
     # Last, because the files above may set AWSEARCH_DATA_DIR.
-    _load(Path(os.getenv("AWSEARCH_DATA_DIR") or default_data_dir()) / ".env")
+    if chosen := os.getenv("AWSEARCH_DATA_DIR"):
+        data_dir = Path(chosen)
+    else:
+        data_dir = default_data_dir()
+        data_dir_from_cwd = data_dir == Path.cwd() / "data"
+    _load(data_dir / ".env", ours=cwd_is_ours or not data_dir_from_cwd)
