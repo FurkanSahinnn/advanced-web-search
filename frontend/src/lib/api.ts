@@ -7,8 +7,10 @@ import type {
   CliTestRequest,
   CreateProjectResponse,
   CreateRepoSearchResponse,
+  EstimateQuery,
   ExportFormat,
   HealthResponse,
+  McpInfo,
   ProjectCreate,
   ProjectDetail,
   ProbeResult,
@@ -26,7 +28,10 @@ import type {
   SettingsUpdate,
   SourceOut,
   TestLLMResult,
+  UsageEstimate,
   VaultResult,
+  VersionCheck,
+  VersionInfo,
 } from "./types";
 
 // Same origin in production; Vite proxies "/api" to the backend in dev.
@@ -213,6 +218,28 @@ export const api = {
     }),
   cancel: (runId: number | string) =>
     request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
+
+  /** Lets another model judge the claims of a finished run again. */
+  secondOpinion: (runId: number, model: string) =>
+    request<{ status: string }>(`/api/runs/${runId}/second-opinion`, {
+      method: "POST",
+      json: { model },
+    }),
+
+  // --- Missing (404) on an older backend ---
+  estimate: ({ depth, languages, secondOpinion, runId }: EstimateQuery) => {
+    const p = new URLSearchParams({
+      depth,
+      languages: String(languages),
+      second_opinion: String(secondOpinion),
+    });
+    if (runId !== undefined) p.set("run_id", String(runId));
+    return request<UsageEstimate>(`/api/estimate?${p}`);
+  },
+  mcp: () => request<McpInfo>("/api/settings/mcp"),
+  version: () => request<VersionInfo>("/api/version"),
+  checkVersion: () =>
+    request<VersionCheck>("/api/version/check", { method: "POST" }),
 
   // Ask-the-Report: a grounded follow-up answered only from this run's sources.
   askReport: (runId: number | string, question: string, language?: string) =>

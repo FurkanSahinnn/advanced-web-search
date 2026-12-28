@@ -17,15 +17,12 @@ export function TrustBar({
   report,
   conflicts,
   checking,
-  children,
 }: {
   report: ReportOut;
   /** Claims that one of their own sources speaks against. */
   conflicts: number;
   /** The verifier has not finished with this report yet. */
   checking: boolean;
-  /** Further details, below the built-in ones. */
-  children?: ReactNode;
 }) {
   const { t, lang } = useLang();
   const [open, setOpen] = useState(false);
@@ -45,7 +42,7 @@ export function TrustBar({
         {t("trust.checking")}
       </p>
     );
-  if (!(quality || grounding || consensus || disagreements || children))
+  if (!(quality || grounding || consensus || disagreements))
     return null;
 
   const facts: { key: string; text: string; warn?: boolean }[] = [];
@@ -193,7 +190,6 @@ export function TrustBar({
             />
           </Detail>
         )}
-        {children}
       </div>
     </section>
   );

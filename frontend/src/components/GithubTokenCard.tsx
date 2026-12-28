@@ -86,7 +86,7 @@ export function GithubTokenCard({ settings }: { settings: SettingsOut }) {
             type="submit"
             disabled={busy || !unlocked || !token.trim()}
           >
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {t("settings.save")}
           </Button>
           {settings.github_key_set && unlocked && (

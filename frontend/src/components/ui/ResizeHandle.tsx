@@ -114,8 +114,11 @@ export function ResizeHandle({
   );
 
   return (
+    // A focusable separator is a widget (WAI-ARIA "window splitter").
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       role="separator"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={0}
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       aria-label={ariaLabel}

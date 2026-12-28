@@ -7,6 +7,7 @@ import { errorText } from "../lib/errors";
 import { formatNumber } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import { keptReasons } from "../lib/sourceText";
+import { IntegrityLine } from "./SourceIntegrity";
 import { MiniBar } from "./ui/score";
 import { toast } from "./ui/toast";
 import { VerdictText } from "./verdict";
@@ -55,6 +56,7 @@ export function SourceCard({
       {facts.length > 0 && (
         <p className="text-[var(--color-muted)]">{facts.join(" · ")}</p>
       )}
+      <IntegrityLine source={s} />
 
       {sc && (
         <div>

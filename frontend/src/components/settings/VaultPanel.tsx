@@ -146,7 +146,7 @@ export function VaultPanel({ vault }: { vault: VaultStatus }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" type="submit" disabled={busy}>
-              {busy && <Spinner size={13} className="text-current" />}
+              {busy && <Spinner size={13} className="text-current!" />}
               {changing
                 ? t("vault.change")
                 : status === "new"

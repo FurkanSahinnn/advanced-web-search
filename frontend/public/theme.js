@@ -4,7 +4,7 @@
   var pref = null;
   try {
     pref = localStorage.getItem("aws.theme");
-  } catch (e) {
+  } catch {
     /* storage can be blocked */
   }
   var theme =

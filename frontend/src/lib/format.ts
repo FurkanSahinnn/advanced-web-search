@@ -110,3 +110,24 @@ export function formatPublished(
     { month: "short", year: "numeric", timeZone: "UTC" },
   );
 }
+
+/** A calendar day such as "2024-05-01"; it has no time zone to convert. */
+export function formatDate(day: string, lang: Lang): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString(LOCALE[lang], {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  });
+}
+
+/** "90 bin–160 bin", "90K–160K" */
+export function formatRange(min: number, max: number, lang: Lang): string {
+  const format = new Intl.NumberFormat(LOCALE[lang], {
+    notation: "compact",
+    // "90 B" would leave open whether thousands or billions are meant.
+    compactDisplay: lang === "tr" ? "long" : "short",
+    maximumFractionDigits: 1,
+  });
+  return min === max
+    ? format.format(min)
+    : `${format.format(min)}–${format.format(max)}`;
+}

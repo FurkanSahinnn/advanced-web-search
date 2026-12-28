@@ -178,7 +178,7 @@ export function CustomEndpointDetail({ settings }: { settings: SettingsOut }) {
               onClick={test}
               disabled={testing || !url || !model}
             >
-              {testing && <Spinner size={13} className="text-current" />}
+              {testing && <Spinner size={13} className="text-current!" />}
               {testing ? t("test.running") : t("test.action")}
             </Button>
           </UseBackend>

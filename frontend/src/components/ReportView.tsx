@@ -20,7 +20,9 @@ export function ReportView({
   onLangChange,
   conflicts,
   checking,
-  trustDetails,
+  header,
+  opinion,
+  footer,
   showContents,
   onActiveHeading,
   className,
@@ -36,8 +38,12 @@ export function ReportView({
   onLangChange: (lang: string) => void;
   conflicts: number;
   checking: boolean;
-  /** Further details for the trust bar. */
-  trustDetails?: ReactNode;
+  /** Warnings that have to be seen before anything else. */
+  header?: ReactNode;
+  /** What a second model said, next to the result of the first check. */
+  opinion?: ReactNode;
+  /** Offers for someone who has read the report. */
+  footer?: ReactNode;
   /** Include the table of contents, where it has no place beside the report. */
   showContents: boolean;
   onActiveHeading: (id: string | null) => void;
@@ -86,6 +92,7 @@ export function ReportView({
       className={cn("scrollbar-thin relative h-full overflow-y-auto", className)}
     >
       <div className="mx-auto w-full max-w-[44rem] px-4 pb-16 pt-4 sm:px-6">
+        {header}
         {reports.length > 1 && (
           <div
             role="group"
@@ -119,10 +126,9 @@ export function ReportView({
                 report={report}
                 conflicts={conflicts}
                 checking={checking}
-              >
-                {trustDetails}
-              </TrustBar>
+              />
             )}
+            {opinion && <div className="mt-2">{opinion}</div>}
             {note && (
               <p className="mt-3 flex items-center gap-2 text-xs text-[var(--color-muted)]">
                 <Spinner size={13} /> {note}
@@ -155,6 +161,7 @@ export function ReportView({
             >
               <MarkdownBlocks blocks={blocks} />
             </article>
+            {footer && <div className="mt-10">{footer}</div>}
       </div>
     </div>
   );

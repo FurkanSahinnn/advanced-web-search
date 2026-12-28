@@ -161,7 +161,7 @@ function DetectedCli({
               run(() => save({ active_llm: activeFor("cli", cli.id) }))
             }
           >
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {t("setup.useIt")}
           </Button>
         ) : (

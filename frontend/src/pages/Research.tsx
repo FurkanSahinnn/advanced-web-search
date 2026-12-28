@@ -19,11 +19,14 @@ import {
   countConflicts,
   sourceChecks,
 } from "../lib/evidence";
+import { flaggedSources } from "../lib/integrity";
 import { parseBlocks, tocOf } from "../lib/markdown";
 import { useRunStream, type RunStatus } from "../lib/sse";
 import { buildTrace, currentStep } from "../lib/trace";
 import { useLang } from "../lib/i18n";
+import { activeCliStatus } from "../lib/models";
 import { useModelReadiness } from "../lib/readiness";
+import { useSettings } from "../lib/settings-store";
 import { useUsesPlan } from "../lib/usage";
 import { useMediaQuery } from "../lib/useMediaQuery";
 import type {
@@ -35,12 +38,20 @@ import type {
 } from "../lib/types";
 import { AgentTrace } from "../components/AgentTrace";
 import { ApprovalPanel } from "../components/ApprovalPanel";
+import { toDepth } from "../components/DepthPicker";
 import { ExportMenu } from "../components/ExportMenu";
 import { NoModelBanner } from "../components/NoModelBanner";
 import { Contents, goToHeading } from "../components/report/Contents";
 import { ResearchTrail } from "../components/ResearchTrail";
+import { RunEstimate, useEstimate } from "../components/RunEstimate";
 import { RunRecovery } from "../components/RunRecovery";
 import { RunWarnings } from "../components/RunWarnings";
+import { RunScope } from "../components/ScopeControls";
+import { SecondOpinion } from "../components/SecondOpinion";
+import {
+  IntegrityBanner,
+  IntegrityCoverage,
+} from "../components/SourceIntegrity";
 import { SourceTable } from "../components/SourceTable";
 import { StatusBadge } from "../components/StatusBadge";
 import { TerminalLog } from "../components/TerminalLog";
@@ -123,7 +134,9 @@ export function Research() {
   }, [settled]);
   const stored = run?.status ?? detail?.project.status ?? "idle";
   const status: string =
-    stream.status === "idle" || (!followed && !settled && FINAL.has(stored))
+    stream.status === "idle" ||
+    // A second opinion opens the event log of a finished run again.
+    stored === "done" || (!followed && !settled && FINAL.has(stored))
       ? stored
       : stream.status;
 
@@ -144,7 +157,17 @@ export function Research() {
   const sources = useMemo<SourceOut[]>(() => {
     const map = new Map<number, SourceOut>();
     for (const s of detail?.sources ?? []) map.set(s.id, s);
-    for (const [id, s] of stream.sources) map.set(id, { ...map.get(id), ...s });
+    for (const [id, s] of stream.sources) {
+      const old = map.get(id);
+      map.set(id, {
+        ...old,
+        ...s,
+        // A streamed source can be older than its retraction check.
+        integrity: old?.integrity?.checked
+          ? old.integrity
+          : (s.integrity ?? old?.integrity),
+      });
+    }
     return [...map.values()];
   }, [detail?.sources, stream.sources]);
   const sourcesById = useMemo(
@@ -159,9 +182,11 @@ export function Research() {
     return out;
   }, [sources]);
 
-  const subtopics = stream.subtopics.length
-    ? stream.subtopics
-    : (detail?.subtopics ?? []);
+  const subtopics = useMemo(
+    () =>
+      stream.subtopics.length ? stream.subtopics : (detail?.subtopics ?? []),
+    [stream.subtopics, detail?.subtopics],
+  );
   const queries = stream.queries.length
     ? stream.queries
     : (detail?.queries ?? []);
@@ -228,7 +253,7 @@ export function Research() {
 
   // Runs from before the event log only have their results to tell the story.
   const replayed = stream.events.some(
-    (e) => e.node != null || e.type === "error",
+    (e) => e.type === "node_started" || e.type === "error",
   );
   const events = useMemo(
     () =>
@@ -323,6 +348,26 @@ export function Research() {
     localStorage.setItem(CONSOLE_KEY, consoleOpen ? "0" : "1");
   };
 
+  // ----- second look -----
+
+  const hasOpinion =
+    !!detail?.reports.some((r) => r.second_opinion) ||
+    stream.events.some((e) => e.type === "second_opinion_started");
+  const opinion = detail && runId !== null && (
+    <SecondOpinion
+      detail={detail}
+      runId={runId}
+      finished={finished}
+      events={stream.events}
+      refresh={load}
+    />
+  );
+  // The banner above the report says it in more detail.
+  const warnings =
+    hasText && flaggedSources(sources, citedIds).length > 0
+      ? stream.warnings.filter((w) => w.kind !== "retracted")
+      : stream.warnings;
+
   // ----- render -----
 
   if (!detail) {
@@ -356,7 +401,7 @@ export function Research() {
   const { root_query: rootQuery } = detail.project;
   const title = detail.project.title || rootQuery;
   const stepText =
-    active && step
+    active && step && step.state !== "pending"
       ? step.state === "active"
         ? t(`trace.now.${step.node}`)
         : t(`trace.state.${step.state}`)
@@ -372,7 +417,7 @@ export function Research() {
 
   const trace = (
     <>
-      {finished && hasText && <RunWarnings warnings={stream.warnings} />}
+      {finished && hasText && <RunWarnings warnings={warnings} />}
       <AgentTrace
         events={events}
         status={status}
@@ -382,15 +427,22 @@ export function Research() {
       />
     </>
   );
+  const note = "shrink-0 border-b border-[var(--color-border)] px-3 py-2";
   const sourceList = (
-    <SourceTable
-      sources={sources}
-      citations={citations}
-      checks={checks}
-      settled={!active}
-      focusId={focusSource}
-      onFocused={clearFocus}
-    />
+    <div className="flex h-full min-h-0 flex-col">
+      <RunScope config={run?.config ?? {}} className={note} />
+      {finished && <IntegrityCoverage sources={sources} className={note} />}
+      <div className="min-h-0 flex-1">
+        <SourceTable
+          sources={sources}
+          citations={citations}
+          checks={checks}
+          settled={!active}
+          focusId={focusSource}
+          onFocused={clearFocus}
+        />
+      </div>
+    </div>
   );
   const trail = (
     <ResearchTrail
@@ -414,7 +466,7 @@ export function Research() {
   return (
     <div className="flex h-[var(--page-h)] flex-col max-lg:overflow-y-auto lg:overflow-clip">
       <p role="status" className="sr-only">
-        {t(`status.${status}`)}
+        {t("research.status", { status: t(`status.${status}`) })}
         {stepText && `. ${stepText}`}
         {unread && `. ${t("research.reportReady")}`}
       </p>
@@ -485,7 +537,7 @@ export function Research() {
           onResumed={goOn}
         />
       )}
-      {!(finished && hasText) && <RunWarnings warnings={stream.warnings} />}
+      {!(finished && hasText) && <RunWarnings warnings={warnings} />}
 
       <div
         className={cn(
@@ -615,6 +667,7 @@ export function Research() {
                     stream.approvalTree.length ? stream.approvalTree : subtopics
                   }
                   onApprove={onApprove}
+                  estimate={<ApprovalEstimate detail={detail} />}
                 />
               ) : !hasText ? (
                 <NoReport
@@ -647,6 +700,16 @@ export function Research() {
                     onLangChange={setPickedLang}
                     conflicts={conflicts}
                     checking={writing}
+                    header={
+                      <IntegrityBanner
+                        sources={sources}
+                        citedIds={citedIds}
+                        references={report?.references}
+                        className="mb-3"
+                      />
+                    }
+                    opinion={hasOpinion && opinion}
+                    footer={!hasOpinion && opinion}
                     showContents={!wide}
                     onActiveHeading={setHeading}
                   />
@@ -748,6 +811,28 @@ export function Research() {
         </>
       )}
     </div>
+  );
+}
+
+/** What the approved plan will probably use. */
+function ApprovalEstimate({ detail }: { detail: ProjectDetail }) {
+  const { settings, clis } = useSettings();
+  const run = detail.latest_run;
+  const config = run?.config;
+  const opinion = config?.second_opinion as { enabled?: boolean } | null;
+  const estimate = useEstimate(
+    run && {
+      depth: toDepth((config?.depth as string) ?? settings?.depth),
+      languages: Math.max(1, detail.project.report_languages.length),
+      secondOpinion: !!opinion?.enabled,
+      runId: run.id,
+    },
+  );
+  return (
+    <RunEstimate
+      estimate={estimate}
+      cli={activeCliStatus(settings, clis, config)}
+    />
   );
 }
 

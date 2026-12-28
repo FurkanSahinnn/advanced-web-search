@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { knownMessage } from "../lib/events";
 import { formatReset } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import {
@@ -45,6 +46,8 @@ export function RunRecovery({
   useCliAutoRefresh(!!cliId);
 
   const reason = pause?.reason ?? null;
+  const raw = pause ? pause.message : error;
+  const known = raw ? knownMessage(raw, t) : null;
   const name = pause?.provider ? providerLabel(pause.provider) : null;
   const reset =
     reason === "rate_limit"
@@ -90,10 +93,9 @@ export function RunRecovery({
               {reset}
             </span>
           )}
-          {(pause ? pause.message : error) && (
-            <span className="mt-1 block break-words">
-              {pause ? pause.message : error}
-            </span>
+          {/* The title and text above already say what a stock message says. */}
+          {raw && !(pause && known) && (
+            <span className="mt-1 block break-words">{known ?? raw}</span>
           )}
           {!pause && !error && t("common.error")}
         </Notice>
@@ -128,7 +130,7 @@ export function RunRecovery({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <Button size="sm" disabled={busy} onClick={() => resume()}>
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {pause ? t("pause.resume") : t("common.retry")}
           </Button>
           {choice && (

@@ -1,5 +1,6 @@
 import { Check, Circle } from "lucide-react";
 import type { ResearchEvent } from "../lib/types";
+import { nodeLabel } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { cn } from "../lib/cn";
 import { Spinner } from "./ui/spinner";
@@ -78,7 +79,7 @@ export function RepoTrace({
             ) : (
               <Circle size={7} className="mx-[3px]" aria-hidden />
             )}
-            {t(`node.${node}`)}
+            {nodeLabel(node, t)}
             {done && <span className="sr-only">, {t("trace.state.done")}</span>}
           </li>
         );

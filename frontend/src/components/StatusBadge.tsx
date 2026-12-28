@@ -1,5 +1,5 @@
 import { Badge, type BadgeProps } from "./ui/badge";
-import { useLang } from "../lib/i18n";
+import { tOr, useLang } from "../lib/i18n";
 
 const VARIANT: Record<string, BadgeProps["variant"]> = {
   created: "default",
@@ -21,10 +21,7 @@ export function StatusBadge({ status }: { status: string }) {
   const { t } = useLang();
   const key = status?.toLowerCase?.() ?? "idle";
   const variant = VARIANT[key] ?? "default";
-  const label = t(`status.${key}`);
   return (
-    <Badge variant={variant}>
-      {label === `status.${key}` ? status : label}
-    </Badge>
+    <Badge variant={variant}>{tOr(t, `status.${key}`, status)}</Badge>
   );
 }

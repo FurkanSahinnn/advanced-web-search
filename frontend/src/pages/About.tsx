@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { MermaidDiagram } from "../components/MermaidDiagram";
+import { VersionCard } from "../components/VersionCard";
 import { VerdictText } from "../components/verdict";
 import { buttonVariants } from "../components/ui/button";
 import { VERDICTS } from "../lib/evidence";
@@ -29,6 +30,7 @@ export function About() {
     <div className="mx-auto max-w-3xl px-4 py-7 text-sm leading-relaxed sm:py-10">
       <h1 className="text-xl font-bold tracking-tight">{t("about.title")}</h1>
       <p className="mt-2 text-[var(--color-muted)]">{t("about.intro")}</p>
+      <VersionCard className="mt-5" />
 
       <Section title={t("about.steps")}>
         {/* On a phone the diagram would be too small to read; the list says it all. */}

@@ -120,7 +120,7 @@ export function AskReport({
           />
           <Button type="submit" disabled={loading || !question.trim()}>
             {loading ? (
-              <Spinner size={15} className="text-current" />
+              <Spinner size={15} className="text-current!" />
             ) : (
               <CornerDownLeft size={15} aria-hidden />
             )}

@@ -112,8 +112,10 @@ const COMPONENTS: Components = {
       {children}
     </code>
   ),
+  // Blocks that scroll sideways take the focus, for scrolling with the keys.
   pre: ({ children }) => (
     <pre
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={0}
       className="scrollbar-thin my-4 overflow-x-auto rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-[13px] leading-relaxed [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
     >
@@ -121,6 +123,7 @@ const COMPONENTS: Components = {
     </pre>
   ),
   table: ({ children }) => (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
     <div tabIndex={0} className="scrollbar-thin my-5 overflow-x-auto">
       <table className="w-full border-collapse text-[0.9rem] leading-normal">
         {children}

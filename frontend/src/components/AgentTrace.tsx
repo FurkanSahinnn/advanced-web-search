@@ -15,6 +15,7 @@ import {
   formatElapsed,
   parseServerTime,
 } from "../lib/format";
+import { nodeLabel } from "../lib/events";
 import { useLang, type T } from "../lib/i18n";
 import {
   buildTrace,
@@ -158,9 +159,10 @@ function Step({ step, last }: { step: TraceStep; last: boolean }) {
   const active = state === "active" || state === "waiting";
   const newest = passes[passes.length - 1];
   const looped = passes.length > 1;
-  const detail = ["active", "pending", "done"].includes(state)
-    ? null
-    : t(`trace.state.${state}`);
+  const detail =
+    state === "active" || state === "pending" || state === "done"
+      ? null
+      : t(`trace.state.${state}`);
 
   return (
     <li
@@ -193,7 +195,7 @@ function Step({ step, last }: { step: TraceStep; last: boolean }) {
           )}
         >
           <span>
-            {t(`node.${node}`)}
+            {nodeLabel(node, t)}
             {state === "done" && (
               <span className="sr-only">, {t("trace.state.done")}</span>
             )}
@@ -282,12 +284,12 @@ function passLabel(node: TraceStep["node"]): string {
 /** What one pass achieved: "3 searches · 41 sources". */
 function passText(p: StepPass, t: T): string {
   const parts: string[] = [];
-  const add = (key: string, n: number, total?: number) => {
-    if ((total ?? n) > 0)
+  const add = (key: string, n: number, total = n) => {
+    if (total > 0)
       parts.push(
-        t(`trace.count.${key}${(total ?? n) === 1 ? ".one" : ""}`, {
+        t(total === 1 ? `trace.count.${key}.one` : `trace.count.${key}`, {
           n,
-          total: total ?? n,
+          total,
         }),
       );
   };

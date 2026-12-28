@@ -213,7 +213,7 @@ function ModelPanel({
             </span>
           ) : (
             <Button size="sm" onClick={use} disabled={busy}>
-              {busy && <Spinner size={13} className="text-current" />}
+              {busy && <Spinner size={13} className="text-current!" />}
               {active ? t("settings.saveChoice") : t("providers.use")}
             </Button>
           )}
@@ -223,7 +223,7 @@ function ModelPanel({
             onClick={test}
             disabled={testing}
           >
-            {testing && <Spinner size={13} className="text-current" />}
+            {testing && <Spinner size={13} className="text-current!" />}
             {testing ? t("test.running") : t("test.action")}
           </Button>
           <span className="text-xs text-[var(--color-muted)]">

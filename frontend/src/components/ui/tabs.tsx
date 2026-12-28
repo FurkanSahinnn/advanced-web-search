@@ -71,6 +71,8 @@ export function TabsList({
   className?: string;
 }) {
   return (
+    // The focus is on the tabs themselves; their keys arrive here.
+    // eslint-disable-next-line jsx-a11y/interactive-supports-focus
     <div
       role="tablist"
       aria-label={label}

@@ -12,6 +12,7 @@ import { useLang } from "../lib/i18n";
 import { sourceMeta, sourceTitle, sourceType } from "../lib/sourceText";
 import { scrollBehavior } from "../lib/useMediaQuery";
 import { SIGNALS, SourceCard, type SignalKey } from "./SourceCard";
+import { IntegrityBadge } from "./SourceIntegrity";
 import { SourceDiversity } from "./SourceDiversity";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
@@ -158,7 +159,7 @@ export function SourceTable({
     <div className={cn("flex h-full min-h-0 flex-col", className)}>
       <SourceDiversity sources={sources} />
       <div className="grid shrink-0 grid-cols-[1fr_1fr_auto] gap-2 border-b border-[var(--color-border)] px-3 pb-2.5">
-        <label className="relative col-span-3">
+        <div className="relative col-span-3">
           <Search
             size={14}
             aria-hidden
@@ -172,7 +173,7 @@ export function SourceTable({
             aria-label={t("source.search")}
             className="h-9! pl-8 text-[13px]"
           />
-        </label>
+        </div>
         <Select
           value={show}
           onChange={(e) => setShow(e.target.value as Show)}
@@ -351,6 +352,7 @@ function SourceRow({
                 {t(s.score.kept ? "source.kept" : "source.dropped")}
               </span>
             )}
+            <IntegrityBadge source={s} />
             {check?.verdict && <VerdictText verdict={check.verdict} />}
             {check?.link && <LinkStateText state={check.link} />}
           </span>
@@ -451,7 +453,12 @@ function FullTable({ sources, citations, checks }: SourceData) {
     v === undefined ? "–" : Math.round(v * 100);
 
   return (
-    <div tabIndex={0} className="scrollbar-thin min-h-0 flex-1 overflow-auto">
+    <div
+      role="region"
+      aria-label={t("research.sources")}
+      tabIndex={0}
+      className="scrollbar-thin min-h-0 flex-1 overflow-auto"
+    >
       <table className="w-full min-w-[60rem] border-collapse text-xs">
         <thead className="sticky top-0 z-10 bg-[var(--color-surface)] shadow-[0_1px_0_var(--color-border)]">
           <tr>
@@ -520,6 +527,11 @@ function FullTable({ sources, citations, checks }: SourceData) {
                   {s.score && (
                     <span className="block">
                       {t(s.score.kept ? "source.kept" : "source.dropped")}
+                    </span>
+                  )}
+                  {s.integrity?.status && (
+                    <span className="block">
+                      <IntegrityBadge source={s} />
                     </span>
                   )}
                   {check?.verdict && (

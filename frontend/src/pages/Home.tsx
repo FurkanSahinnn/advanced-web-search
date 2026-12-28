@@ -11,7 +11,12 @@ import {
 } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import { REPORT_LANGUAGE_CODES, langKey } from "../lib/languages";
-import type { CliProviderStatus, ProjectOut, SearchDepth } from "../lib/types";
+import type {
+  CliProviderStatus,
+  ProjectOut,
+  ResearchScope,
+  SearchDepth,
+} from "../lib/types";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { Card } from "../components/ui/card";
@@ -23,11 +28,16 @@ import { DepthPicker, toDepth } from "../components/DepthPicker";
 import { HISTORY_LIST, HistoryRow } from "../components/HistoryRow";
 import { limitLabel } from "../components/LimitMeter";
 import { ModelSwitcher } from "../components/ModelSwitcher";
+import { ReviewerPicker, useReviewers } from "../components/ReviewerPicker";
+import { RunEstimate, useEstimate } from "../components/RunEstimate";
+import { ScopeControls } from "../components/ScopeControls";
 import { SetupCard } from "../components/SetupCard";
 import { CheckboxRow } from "../components/ui/field";
 import { Notice } from "../components/ui/notice";
 import { activeCliStatus, cliLabel } from "../lib/models";
+import { useHasRunExtras } from "../lib/optional";
 import { useModelReadiness } from "../lib/readiness";
+import { NO_SCOPE } from "../lib/scope";
 import { useSettings } from "../lib/settings-store";
 import { deleteWithUndo, usePendingDeletes } from "../lib/undoableDelete";
 import { cn } from "../lib/cn";
@@ -65,6 +75,19 @@ export function Home() {
   const [ownApproval, setOwnApproval] = useState<boolean | null>(null);
   const depth = ownDepth ?? toDepth(settings?.depth);
   const requireApproval = ownApproval ?? settings?.require_approval ?? false;
+  const hasRunExtras = useHasRunExtras();
+  const [scope, setScope] = useState<ResearchScope>(NO_SCOPE);
+  const [scopeValid, setScopeValid] = useState(true);
+  const { suggested } = useReviewers();
+  const [wantsOpinion, setWantsOpinion] = useState(false);
+  const [ownReviewer, setOwnReviewer] = useState<string | null>(null);
+  const reviewer = ownReviewer ?? suggested;
+  const cli = activeCliStatus(settings, clis);
+  const estimate = useEstimate({
+    depth,
+    languages: reportLanguages.length,
+    secondOpinion: wantsOpinion,
+  });
   const [setupAttention, setSetupAttention] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +111,10 @@ export function Home() {
   const submit = async () => {
     const q = query.trim();
     if (q.length < 3 || submitting) return;
+    if (!scopeValid) {
+      setError(t("scope.fix"));
+      return;
+    }
     if (needsSetup) {
       setSetupAttention((n) => n + 1);
       return;
@@ -104,6 +131,10 @@ export function Home() {
         ...(settings || ownDepth ? { depth } : {}),
         ...(settings || ownApproval !== null
           ? { require_approval: requireApproval }
+          : {}),
+        ...(hasRunExtras && scope !== NO_SCOPE ? { scope } : {}),
+        ...(hasRunExtras && wantsOpinion && reviewer
+          ? { second_opinion: { enabled: true, model: reviewer } }
           : {}),
       });
       keepQuestion("");
@@ -173,13 +204,23 @@ export function Home() {
             value={depth}
             onChange={setOwnDepth}
           />
+          <RunEstimate estimate={estimate} cli={cli} className="mt-2" />
           <QuotaHint
-            cli={activeCliStatus(settings, clis)}
-            heavy={depth === "deep" || depth === "exhaustive"}
+            cli={cli}
+            heavy={!estimate && (depth === "deep" || depth === "exhaustive")}
           />
         </div>
 
-        <details className="group mt-3">
+        {hasRunExtras && (
+          <div className="mt-3">
+            <ScopeControls
+              value={scope}
+              onChange={setScope}
+              onValidChange={setScopeValid}
+            />
+          </div>
+        )}
+        <details className={cn("group", hasRunExtras ? "mt-1" : "mt-3")}>
           <summary className="tap -mb-1 flex w-fit cursor-pointer list-none items-center gap-1 rounded-md py-1.5 text-xs font-medium text-[var(--color-muted)] hover:text-[var(--color-fg)] [&::-webkit-details-marker]:hidden">
             <ChevronDown
               size={14}
@@ -193,6 +234,7 @@ export function Home() {
                 !reportLanguages.includes("auto") &&
                   reportLanguages.map((c) => t(langKey(c))).join(", "),
                 requireApproval && t("home.approvalOn"),
+                hasRunExtras && wantsOpinion && t("home.opinionOn"),
               ]
                 .filter(Boolean)
                 .map((x) => ` · ${x}`)}
@@ -234,6 +276,24 @@ export function Home() {
               checked={requireApproval}
               onChange={setOwnApproval}
             />
+            {hasRunExtras && (
+              <div>
+                <CheckboxRow
+                  label={t("opinion.get")}
+                  hint={t("opinion.homeHint")}
+                  checked={wantsOpinion}
+                  onChange={setWantsOpinion}
+                />
+                {wantsOpinion && (
+                  <div className="mt-3">
+                    <ReviewerPicker
+                      value={reviewer}
+                      onChange={setOwnReviewer}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </details>
       </Card>

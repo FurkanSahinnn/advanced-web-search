@@ -133,7 +133,7 @@ function KeyPanel({
             )}
           </Field>
           <Button size="sm" type="submit" disabled={busy || !key.trim()}>
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {busy ? t("cloud.verifying") : t("cloud.verify")}
           </Button>
         </form>
@@ -231,7 +231,7 @@ function CloudModelPanel({
               })
             }
           >
-            {busy && <Spinner size={13} className="text-current" />}
+            {busy && <Spinner size={13} className="text-current!" />}
             {active
               ? draft.dirty
                 ? t("settings.saveChoice")
@@ -244,7 +244,7 @@ function CloudModelPanel({
             onClick={test}
             disabled={testing}
           >
-            {testing && <Spinner size={13} className="text-current" />}
+            {testing && <Spinner size={13} className="text-current!" />}
             {testing ? t("test.running") : t("test.action")}
           </Button>
         </div>

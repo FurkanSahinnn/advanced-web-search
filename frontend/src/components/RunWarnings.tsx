@@ -1,11 +1,9 @@
 import { llmErrorTitle } from "../lib/errors";
+import { knownMessage } from "../lib/events";
 import { useLang } from "../lib/i18n";
 import { providerLabel } from "../lib/models";
 import type { RunWarning } from "../lib/sse";
 import { Notice } from "./ui/notice";
-
-/** Kinds with one fixed cause, which the interface can explain by itself. */
-const EXPLAINED = ["budget", "embeddings", "reranker"];
 
 /** Model failures the run got around on its own; repeats are counted. */
 export function RunWarnings({ warnings }: { warnings: RunWarning[] }) {
@@ -24,11 +22,15 @@ export function RunWarnings({ warnings }: { warnings: RunWarning[] }) {
         {[w.provider && providerLabel(w.provider), llmErrorTitle(w.kind, t)]
           .filter(Boolean)
           .join(": ")}
-        {n > 1 && ` (×${n})`}.
-      </span>{" "}
-      {EXPLAINED.includes(w.kind ?? "")
-        ? t(`warnings.detail.${w.kind}`)
-        : w.message}
+        {n > 1 && ` (×${n})`}
+      </span>
+      {". "}
+      {t("warnings.goesOn")}
+      {w.message && !knownMessage(w.message, t) && (
+        <span className="block break-words opacity-80">
+          {t("common.detail", { text: w.message })}
+        </span>
+      )}
     </>
   );
 

@@ -5,6 +5,7 @@ import type {
   CliModelInfo,
   CliProviderStatus,
   ModelMap,
+  RunOut,
   SettingsOut,
 } from "./types";
 
@@ -153,6 +154,106 @@ export function modelProblem(
   return cloud && !cloud.available ? "providers.noKey" : null;
 }
 
+// ----- Every model that can be named without typing -----
+
+export interface ModelOption {
+  value: string; // full model id
+  label: string;
+}
+
+export interface ModelGroup {
+  kind: Exclude<ActiveLLM["kind"], "auto">;
+  provider: string; // CLI id, cloud provider, "ollama" or "custom"
+  label: string;
+  options: ModelOption[];
+}
+
+/** The models of every provider that is set up, in the order they are offered. */
+export function modelGroups(
+  settings: SettingsOut,
+  clis: CliProviderStatus[] | null,
+  t: T,
+): ModelGroup[] {
+  const groups: ModelGroup[] = (clis ?? [])
+    .filter((c) => c.state === "ready" || c.state === "limit_reached")
+    .map((c) => ({
+      kind: "cli",
+      provider: c.id,
+      label: cliLabel(c.id),
+      options: [
+        {
+          value: formatCliModel({ cli: c.id, model: null, effort: null }),
+          label: t("model.cliDefaultOption"),
+        },
+        ...c.models.map((m) => ({
+          value: formatCliModel({ cli: c.id, model: m.id, effort: null }),
+          label: m.label || m.id,
+        })),
+      ],
+    }));
+  if (settings.llm.ollama_models.length > 0)
+    groups.push({
+      kind: "ollama",
+      provider: "ollama",
+      label: "Ollama",
+      options: settings.llm.ollama_models.map((m) => ({
+        value: `ollama_chat/${m}`,
+        label: m,
+      })),
+    });
+  const { base_url, model } = settings.custom_endpoint;
+  if (base_url && model)
+    groups.push({
+      kind: "custom",
+      provider: "custom",
+      label: t("providers.custom"),
+      options: [{ value: `custom/${model}`, label: model }],
+    });
+  for (const p of settings.providers) {
+    const id = settings.cloud_defaults[p.name];
+    if (p.kind === "cloud" && p.available && id)
+      groups.push({
+        kind: "cloud",
+        provider: p.name,
+        label: providerLabel(p.name),
+        options: [{ value: id, label: id.slice(p.name.length + 1) }],
+      });
+  }
+  return groups;
+}
+
+// The first match counts: a distilled model is named after its teacher first.
+const VENDORS: [RegExp, string][] = [
+  [/claude|anthropic/, "Anthropic"],
+  [/gpt|openai|codex|\/o\d/, "OpenAI"],
+  [/gemini|gemma/, "Google"],
+  [/deepseek/, "DeepSeek"],
+  [/llama/, "Meta"],
+  [/qwen/, "Alibaba"],
+  [/mistral|mixtral|devstral/, "Mistral AI"],
+  [/grok/, "xAI"],
+  [/kimi/, "Moonshot AI"],
+  [/glm/, "Z.ai"],
+];
+
+/** The company that trained a model, or null when the name does not tell. */
+export function modelVendor(
+  id: string,
+  clis: CliProviderStatus[] | null = null,
+): string | null {
+  const cli = parseCliModel(id);
+  const name =
+    cli?.cli === "opencode"
+      ? (cli.model ??
+        findCliModel(
+          clis?.find((c) => c.id === "opencode"),
+          null,
+        )?.id ??
+        "")
+      : id.replace(/^ollama_chat\//, "");
+  return VENDORS.find(([re]) => re.test(name.toLowerCase()))?.[1] ?? null;
+}
+
 // ----- Which backend research uses -----
 
 export interface BackendOption {
@@ -212,11 +313,13 @@ export function usableBackends(
   return out;
 }
 
-/** The CLI research runs on by default, if any. */
+/** The CLI research runs on by default, or that a run was given, if any. */
 export function activeCliStatus(
   settings: SettingsOut | null,
   clis: CliProviderStatus[] | null,
+  config?: RunOut["config"],
 ): CliProviderStatus | undefined {
-  const { kind, provider } = settings?.active_llm ?? {};
+  const own = config?.active_llm as ActiveLLM | null | undefined;
+  const { kind, provider } = own ?? settings?.active_llm ?? {};
   return kind === "cli" ? clis?.find((c) => c.id === provider) : undefined;
 }
