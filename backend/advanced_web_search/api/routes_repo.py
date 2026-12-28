@@ -304,11 +304,18 @@ def _indexed_key(search_id: int) -> str:
 async def _ensure_indexed(search: dict, card: dict) -> Optional[int]:
     """Lazily create a run for the search + index the card's README as a source.
 
-    Returns the run_id to query, or None if there's no README to index.
+    Call it with the lock of the search held. Returns the run_id to query, or None if
+    there's no README to index.
     """
     search_id = int(search["id"])
-    run_id = search.get("run_id")
+    # Read again: a request that held the lock before may have created the run. The run
+    # is gone if its project was deleted, and what was indexed in it with it.
+    current = await asyncio.to_thread(repositories.get_repo_search, search_id)
+    run_id = (current or search).get("run_id")
+    if run_id and not await asyncio.to_thread(repositories.get_run, int(run_id)):
+        run_id = None
     if not run_id:
+        await asyncio.to_thread(repositories.delete_setting, _indexed_key(search_id))
         title = f"Repo Q&A: {search.get('query') or card.get('full_name')}"
         project_id = await asyncio.to_thread(
             repositories.create_project, title, card.get("full_name") or "repo", "auto"
