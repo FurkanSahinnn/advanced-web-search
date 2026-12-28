@@ -156,30 +156,30 @@ def _record_cli_usage(role: str, usage: agent_cli.Usage) -> None:
         acc["by_role"][role]["subscription"] = True
 
 
+def _estimate_tokens(text: str) -> int:
+    """Roughly how many tokens `text` is, from its letters alone.
+
+    litellm's counter is closer, but it downloads a vocabulary when its own copy cannot
+    be used, without a time limit and on the event loop.
+    """
+    ascii_ = sum(ch < "\x80" for ch in text)
+    east_asian = sum(ch >= "\u2e80" for ch in text)
+    return round(ascii_ / 4 + east_asian * 0.7 + (len(text) - ascii_ - east_asian) * 0.4)
+
+
 def _record_stream_estimate(model: str, messages: list[dict], output_text: str, role: str) -> None:
     """Fallback usage for a stream whose provider sent no usage chunk.
 
     The streamed report is the single biggest token sink, so when no usage chunk
     arrives (some backends / the custom route, where `include_usage` is skipped)
-    we estimate tokens from the prompt + streamed output via litellm's tokenizer
-    so it isn't silently counted as 0. Fully best-effort; never raises.
+    we estimate tokens from the prompt + streamed output so it isn't silently counted as 0. Fully best-effort; never raises.
     """
     if _COST_CTX.get() is None or not output_text:
         return
     try:
-        import litellm
-
         real_model, _extra = _prepare(model)
-        try:
-            pt = int(litellm.token_counter(model=real_model, messages=messages) or 0)
-        except Exception:
-            pt = 0
-        try:
-            ct = int(litellm.token_counter(model=real_model, text=output_text) or 0)
-        except Exception:
-            ct = 0
-        if not (pt or ct):
-            return
+        pt = _estimate_tokens("\n".join(str(m.get("content") or "") for m in messages))
+        ct = max(1, _estimate_tokens(output_text))
         _accumulate(role, pt, ct, pt + ct, _cost_per_token(real_model, pt, ct))
     except Exception:
         return

@@ -325,7 +325,21 @@ async def test_stream_yields_tokens_and_records_usage(openai):
     assert openai.calls[0]["stream"] is True and stream.closed
 
 
-async def test_stream_without_usage_is_estimated(openai):
+@pytest.mark.parametrize("text, tokens", [  # counted with a real tokenizer
+    ("Sick days fell by 39% and voluntary resignations fell by 51%.", 17),
+    ("Hastalık izinleri %39, gönüllü işten ayrılmalar ise %51 azaldı.", 23),
+    ("四天工作制的试点结果显示，员工的病假天数减少了百分之三十九。", 23),
+    ("Четырёхдневная рабочая неделя снижает выгорание сотрудников.", 19),
+])
+def test_tokens_are_estimated_without_a_tokenizer(text, tokens):
+    assert tokens / 2 < provider._estimate_tokens(text) < tokens * 2
+
+
+async def test_stream_without_usage_is_estimated(openai, monkeypatch):
+    def _no(*_, **__):
+        raise AssertionError("the tokenizer may download its vocabulary")
+
+    monkeypatch.setattr(litellm, "token_counter", _no)
     openai.script = [Stream("some text")]
     acc = provider.begin_cost_capture()
     await collect("synthesizer", MSGS)
