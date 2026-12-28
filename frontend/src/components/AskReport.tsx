@@ -1,28 +1,30 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { Sparkles, CornerDownLeft } from "lucide-react";
-import type { AskAnswer, CitationVerdict, SourceOut } from "../lib/types";
+import { useCallback, useId, useState, type FormEvent } from "react";
+import { ChevronDown, CornerDownLeft } from "lucide-react";
+import type { AskAnswer } from "../lib/types";
 import { api } from "../lib/api";
+import { errorText } from "../lib/errors";
 import { useLang } from "../lib/i18n";
-import { renderWithCitations, highlightSource } from "./ReportView";
+import { CitationScope } from "./report/citations";
+import { Markdown } from "./report/Markdown";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Notice } from "./ui/notice";
 import { Spinner } from "./ui/spinner";
 import { cn } from "../lib/cn";
 
+const NONE: AskAnswer[] = [];
+
 /**
- * Ask-the-Report: a grounded follow-up Q&A docked under the report. Each answer
- * is produced by the backend ONLY from this run's gathered sources and carries
- * the same clickable [n] citations as the report. Ungrounded answers (nothing
- * relevant in the run's sources) are flagged rather than silently guessed.
+ * Ask-the-Report: follow-up questions below the report, answered only from the
+ * sources of this run and cited like the report. An answer the sources do not
+ * support is marked as such.
  */
 export function AskReport({
   runId,
-  sources,
-  verdicts,
-  initial,
+  initial = NONE,
   language,
 }: {
-  runId: number | null;
-  sources: SourceOut[];
-  verdicts?: ReadonlyMap<number, CitationVerdict>;
+  runId: number;
   initial?: AskAnswer[];
   language?: string;
 }) {
@@ -31,115 +33,131 @@ export function AskReport({
   const [loading, setLoading] = useState(false);
   const [asked, setAsked] = useState<AskAnswer[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const listId = useId();
 
-  // Persisted history (reopened run) first, then anything asked this session.
-  const items = useMemo(
-    () => [...(initial ?? []), ...asked],
-    [initial, asked],
-  );
-
-  const sourceIds = useMemo(() => new Set(sources.map((s) => s.id)), [sources]);
+  // A reload of the project also returns what was asked here.
+  const known = new Set(initial.map((a) => a.id));
+  const items = [...initial, ...asked.filter((a) => !known.has(a.id))];
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const q = question.trim();
-    if (!q || runId == null || loading) return;
+    if (!q || loading) return;
     setLoading(true);
     setError(null);
     try {
-      const ans = await api.askReport(runId, q, language);
-      setAsked((prev) => [...prev, ans]);
+      const answer = await api.askReport(runId, q, language);
+      setAsked((prev) => [...prev, answer]);
       setQuestion("");
-    } catch {
-      setError(t("ask.error"));
+      setOpen(true);
+    } catch (err) {
+      setError(errorText(err, t));
     } finally {
       setLoading(false);
     }
   };
 
+  // The newest answer is the last one.
+  const showLast = useCallback((el: HTMLDivElement | null) => {
+    (el?.lastElementChild as HTMLElement | null)?.scrollIntoView({
+      block: "nearest",
+    });
+  }, []);
+
   return (
-    <div className="flex shrink-0 flex-col border-t border-[var(--color-border)] bg-[var(--color-surface)]">
-      <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-        <Sparkles size={13} className="text-[var(--color-accent)]" />
-        {t("ask.title")}
-      </div>
-
-      {items.length > 0 && (
-        <div className="max-h-[34vh] overflow-y-auto px-3 pb-2 scrollbar-thin">
-          {items.map((a) => (
-            <AskItem
-              key={a.id}
-              ans={a}
-              sourceIds={sourceIds}
-              verdicts={verdicts}
+    <section
+      aria-label={t("ask.title")}
+      className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)]"
+    >
+      <div className="mx-auto w-full max-w-[44rem] px-4 sm:px-6">
+        {items.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? listId : undefined}
+            onClick={() => setOpen((o) => !o)}
+            className="flex w-full items-center gap-1.5 pt-2.5 text-left text-xs font-medium text-[var(--color-muted)] hover:text-[var(--color-fg)] max-md:min-h-11"
+          >
+            <ChevronDown
+              size={14}
+              className={cn("transition-transform", !open && "-rotate-90")}
+              aria-hidden
             />
-          ))}
-        </div>
-      )}
-
-      <form onSubmit={submit} className="flex items-center gap-2 px-3 py-2">
-        <input
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder={t("ask.placeholder")}
-          disabled={loading || runId == null}
-          className="min-w-0 flex-1 rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-1.5 text-sm text-[var(--color-fg)] placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:outline-none disabled:opacity-60"
-        />
-        <button
-          type="submit"
-          disabled={loading || !question.trim() || runId == null}
-          className="inline-flex items-center gap-1.5 rounded-[var(--radius)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {loading ? <Spinner size={14} /> : <CornerDownLeft size={14} />}
-          {t("ask.send")}
-        </button>
-      </form>
-
-      {error && (
-        <p className="px-3 pb-2 text-[11px] text-[var(--color-danger)]">{error}</p>
-      )}
-    </div>
+            {t(items.length === 1 ? "ask.answer" : "ask.answers", {
+              n: items.length,
+            })}
+          </button>
+        )}
+        {open && (
+          <div
+            key={items.length}
+            ref={showLast}
+            id={listId}
+            tabIndex={0}
+            role="region"
+            aria-label={t("ask.title")}
+            className="scrollbar-thin mt-2 max-h-[38vh] space-y-4 overflow-y-auto"
+          >
+            {items.map((a) => (
+              <Answer key={a.id} answer={a} />
+            ))}
+          </div>
+        )}
+        {error && (
+          <Notice tone="danger" title={t("ask.error")} className="mt-2.5">
+            {error}
+          </Notice>
+        )}
+        <form onSubmit={submit} className="flex items-center gap-2 py-2.5">
+          <Input
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            aria-label={t("ask.title")}
+            placeholder={t("ask.placeholder")}
+            disabled={loading}
+            className="min-w-0 flex-1"
+          />
+          <Button type="submit" disabled={loading || !question.trim()}>
+            {loading ? (
+              <Spinner size={15} className="text-current" />
+            ) : (
+              <CornerDownLeft size={15} aria-hidden />
+            )}
+            {t("ask.send")}
+          </Button>
+        </form>
+      </div>
+    </section>
   );
 }
 
-function AskItem({
-  ans,
-  sourceIds,
-  verdicts,
-}: {
-  ans: AskAnswer;
-  sourceIds: Set<number>;
-  verdicts?: ReadonlyMap<number, CitationVerdict>;
-}) {
+function Answer({ answer: a }: { answer: AskAnswer }) {
   const { t } = useLang();
-  // [n] -> source id, from the answer's own dense reference list (index+1 == n).
-  const sourceByIndex = useMemo(() => {
-    const m = new Map<number, number>();
-    (ans.references ?? []).forEach((sid, i) => {
-      if (sourceIds.has(sid)) m.set(i + 1, sid);
-    });
-    return m;
-  }, [ans.references, sourceIds]);
-
+  // [n] counts in the answer's own list, not in the report's.
+  const resolve = useCallback(
+    (n: number) => a.references?.[n - 1],
+    [a.references],
+  );
   return (
-    <div className="mt-2 border-t border-[var(--color-border)] pt-2 first:mt-0 first:border-t-0 first:pt-0">
-      <p className="text-xs font-semibold text-[var(--color-fg)]">{ans.question}</p>
-      {ans.answer ? (
-        <p
-          className={cn(
-            "mt-1 text-sm leading-relaxed text-[var(--color-fg)]",
-            !ans.grounded && "text-[var(--color-muted)]",
-          )}
-        >
-          {renderWithCitations(ans.answer, sourceByIndex, highlightSource, verdicts, t)}
-        </p>
+    <div>
+      <p className="text-[13px] font-semibold text-[var(--color-fg)]">
+        {a.question}
+      </p>
+      {a.answer ? (
+        <CitationScope value={resolve}>
+          <Markdown
+            text={a.answer}
+            className="mt-1 text-sm! leading-relaxed!"
+          />
+        </CitationScope>
       ) : (
-        <p className="mt-1 text-sm italic text-[var(--color-faint)]">
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
           {t("ask.notFound")}
         </p>
       )}
-      {!ans.grounded && ans.answer && (
-        <p className="mt-0.5 text-[10px] text-[var(--color-faint)]">
+      {!a.grounded && a.answer && (
+        <p className="mt-1 text-xs text-[var(--color-warn)]">
           {t("ask.ungrounded")}
         </p>
       )}
