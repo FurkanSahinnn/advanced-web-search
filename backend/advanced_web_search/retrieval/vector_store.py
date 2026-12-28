@@ -70,7 +70,7 @@ def _index_sources_sync(
     serialize = None
     if vec_ok:
         try:
-            import sqlite_vec  # noqa: F401
+            import sqlite_vec
 
             serialize = sqlite_vec.serialize_float32
         except Exception as exc:

@@ -134,7 +134,7 @@ def normalize_url(url: Optional[str]) -> Optional[str]:
     if not url:
         return None
     try:
-        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
         s = urlsplit(url.strip())
         host = (s.hostname or "").lower().removeprefix("www.")

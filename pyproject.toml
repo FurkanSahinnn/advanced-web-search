@@ -3,74 +3,109 @@ name = "advanced-web-search"
 version = "0.1.0"
 description = "Advanced Web Search — local-first, login-free multi-agent deep research workbench for professional researchers."
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.15"
 license = { text = "MIT" }
 authors = [{ name = "Advanced Web Search" }]
 
+# Upper bounds stop at the next major that may break us. Tested versions are in
+# uv.lock, which setup, Docker and CI install from.
 dependencies = [
     # --- Web framework / server ---
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.32",
-    "sse-starlette>=2.1",
-    "python-multipart>=0.0.12",
-    "pydantic>=2.9",
-    "pydantic-settings>=2.6",
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.32,<1",
+    "sse-starlette>=2.1,<6",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6,<3",
+    "python-dotenv>=1.0,<2",
 
     # --- Multi-agent orchestration ---
-    "langgraph>=0.2.60",
-    "langgraph-checkpoint-sqlite>=2.0.1",
-    "langchain-core>=0.3.25",
+    "langgraph>=1.0,<2",
+    "langgraph-checkpoint-sqlite>=3.0,<4",
 
     # --- LLM provider abstraction (cloud + local Ollama) ---
-    "litellm>=1.55",
+    # 1.82.7 and 1.82.8 were malicious uploads (credential stealer). The floor
+    # already skips them; the exclusions stay in case the floor is ever lowered.
+    "litellm>=1.83,<2,!=1.82.7,!=1.82.8",
 
     # --- Local embeddings + reranking (ONNX by default, no torch needed) ---
-    "fastembed>=0.4.2",
+    "fastembed>=0.7,<1",
 
     # --- Vector store (single-file, lives inside the SQLite db) ---
-    "sqlite-vec>=0.1.6",
+    "sqlite-vec>=0.1.6,<0.2",
 
-    # --- HTTP / retries / parsing ---
-    "httpx>=0.27",
-    "tenacity>=9.0",
-    "ddgs>=6.0",            # keyless web search (DuckDuckGo)
-    "trafilatura>=1.12",   # robust full-text article extraction
-    "feedparser>=6.0",     # arXiv Atom feeds
-    "selectolax>=0.3.21",  # fast HTML parsing fallback
-    "pypdf>=5.1",          # OA PDF -> text for academic full-text grounding
+    # --- HTTP / parsing ---
+    "httpx>=0.27,<1",
+    "ddgs>=9.0,<10",             # keyless web search (DuckDuckGo)
+    "trafilatura>=2.0,<3",       # robust full-text article extraction
+    "feedparser>=6.0,<7",        # arXiv Atom feeds
+    "selectolax>=0.3.21,<1",     # fast HTML parsing fallback
+    "pypdf>=5.1,<8",             # OA PDF -> text for academic full-text grounding
 
     # --- System / misc ---
-    "psutil>=6.1",         # RAM detection for local-model recommendation
-    "python-dateutil>=2.9",
-    "orjson>=3.10",
-    "cryptography>=43",    # AES-GCM/PBKDF2 vault for UI-entered API keys
+    "psutil>=6.1,<8",            # RAM detection for local-model recommendation
+    "orjson>=3.10,<4",
+    "platformdirs>=4.2,<5",      # per-user data directory
+    # AES-GCM/PBKDF2 vault for UI-entered API keys. No upper bound: majors are
+    # frequent, carry security fixes, and leave these primitives alone.
+    "cryptography>=44",
+    # Last release line with Intel Mac wheels.
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
 
 [project.optional-dependencies]
 # Heavier, higher-quality torch-based embeddings/rerankers (optional upgrade).
+# No effect on Intel Macs, which torch stopped supporting.
 torch = [
-    "sentence-transformers>=3.3",
-    "torch>=2.5",
+    "sentence-transformers>=3.3; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "torch>=2.5; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 dev = [
-    "ruff>=0.8",
+    "ruff>=0.12",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
 ]
+
+[project.urls]
+Repository = "https://github.com/FurkanSahinnn/advanced-web-search"
 
 [project.scripts]
 advanced-web-search = "advanced_web_search.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# The built SPA is git-ignored, so hatch would leave it out.
+artifacts = ["/backend/advanced_web_search/web/**"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["backend/advanced_web_search"]
 
+# Stops a wheel without the UI from being built (see hatch_build.py).
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = ["/backend/advanced_web_search", "/hatch_build.py", "/README.md", "/LICENSE"]
+
+[tool.uv]
+# Newer onnxruntime releases have no Intel Mac wheels, so make uv lock an older
+# one for that platform instead of failing to install there.
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'x86_64' and python_full_version < '3.14'",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+src = ["backend"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "W", "F", "I", "B", "C4", "PIE", "RUF100"]
+ignore = [
+    "B905",  # zip() without strict=: noisy for little value here
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["tests"]

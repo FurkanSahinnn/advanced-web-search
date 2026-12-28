@@ -7,10 +7,7 @@ scoring, retrieval, SSE event stream and export are exercised.
 
 from __future__ import annotations
 
-
-
 from advanced_web_search.db import repositories
-
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -245,8 +242,8 @@ async def test_cancel_mid_stream(fresh_env, reset_graph):
 # --------------------------------------------------------------------------- #
 
 async def test_export_after_run(fresh_env, reset_graph):
-    from advanced_web_search.graph import runner
     from advanced_web_search import export as export_mod
+    from advanced_web_search.graph import runner
 
     repositories.set_setting("require_approval", False)
     repositories.set_setting("depth", "standard")

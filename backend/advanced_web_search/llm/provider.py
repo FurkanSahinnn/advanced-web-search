@@ -37,7 +37,6 @@ from .hardware import next_local_tier, recommend_local_model
 from .json_extract import extract_json
 from .model_ids import CLI_LABELS, format_cli, is_cli, parse_cli
 
-
 # --------------------------------------------------------------------------- #
 # Per-run LLM cost / token accounting
 # --------------------------------------------------------------------------- #

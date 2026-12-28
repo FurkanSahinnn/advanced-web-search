@@ -71,7 +71,7 @@ def _is_academic(src: dict) -> bool:
     if (src.get("kind") or "") == "academic":
         return True
     cid = src.get("canonical_id") or ""
-    return isinstance(cid, str) and (cid.startswith("doi:") or cid.startswith("arxiv:"))
+    return isinstance(cid, str) and (cid.startswith(("doi:", "arxiv:")))
 
 
 def _grade_coverage(

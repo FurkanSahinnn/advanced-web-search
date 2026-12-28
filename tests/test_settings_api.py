@@ -63,7 +63,7 @@ def test_role_overrides_are_merged_and_cleared(client):
 
 
 def test_roles_pinned_by_the_old_settings_page_are_released_once(client):
-    pinned = {role: "openai/gpt-4o-mini" for role in AGENT_ROLES}
+    pinned = dict.fromkeys(AGENT_ROLES, "openai/gpt-4o-mini")
     repositories.set_setting("model_map", pinned)
     repositories.delete_setting("migration:unpin_roles_v1")
     assert overrides(client.get("/api/settings").json()) == {}
@@ -73,7 +73,7 @@ def test_roles_pinned_by_the_old_settings_page_are_released_once(client):
 
 
 def test_the_migration_leaves_a_mixed_map_alone(client):
-    mixed = {role: "openai/gpt-4o-mini" for role in AGENT_ROLES} | {"verifier": "openai/other"}
+    mixed = dict.fromkeys(AGENT_ROLES, "openai/gpt-4o-mini") | {"verifier": "openai/other"}
     repositories.set_setting("model_map", mixed)
     repositories.delete_setting("migration:unpin_roles_v1")
     assert overrides(client.get("/api/settings").json()) == mixed

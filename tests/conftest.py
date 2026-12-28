@@ -14,6 +14,7 @@ freshly-built graph bound to that test's event loop.
 from __future__ import annotations
 
 import os
+import socket
 import tempfile
 import uuid
 from pathlib import Path
@@ -31,8 +32,72 @@ for _k in (
     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
     "GROQ_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
     "TAVILY_API_KEY", "BRAVE_API_KEY", "CORE_API_KEY",
+    "GITHUB_TOKEN", "GH_TOKEN",
+    # A proxy usually listens on localhost, which the network guard below allows.
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
 ):
     os.environ.pop(_k, None)
+os.environ["NO_PROXY"] = "*"  # also turns off macOS / Windows system proxies
+# A developer's own .env must not bring those keys back.
+os.environ["AWSEARCH_SKIP_DOTENV"] = "1"
+# litellm downloads its price list on import unless told to use the bundled one.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+
+
+# --------------------------------------------------------------------------- #
+# Network guard
+# --------------------------------------------------------------------------- #
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "::", "", None}
+_blocked_calls: list[str] = []
+_real_connect = socket.socket.connect
+_real_connect_ex = socket.socket.connect_ex
+_real_getaddrinfo = socket.getaddrinfo
+
+
+class NetworkBlockedError(OSError):
+    """A test tried to leave this machine."""
+
+
+def _check_host(host: Any) -> None:
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if host not in _LOCAL_HOSTS and not str(host).startswith("127."):
+        _blocked_calls.append(str(host))
+        raise NetworkBlockedError(f"tests must not use the network (tried {host!r})")
+
+
+def _guarded_connect(self, address):
+    if isinstance(address, tuple):  # AF_UNIX addresses are plain strings
+        _check_host(address[0])
+    return _real_connect(self, address)
+
+
+def _guarded_connect_ex(self, address):
+    if isinstance(address, tuple):
+        _check_host(address[0])
+    return _real_connect_ex(self, address)
+
+
+def _guarded_getaddrinfo(host, *args, **kwargs):
+    _check_host(host)
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+socket.socket.connect = _guarded_connect
+socket.socket.connect_ex = _guarded_connect_ex
+socket.getaddrinfo = _guarded_getaddrinfo
+
+
+@pytest.fixture(autouse=True)
+def no_network():
+    """Fail a test that tried the network, even when the app swallowed the error."""
+    _blocked_calls.clear()
+    yield
+    hosts = sorted(set(_blocked_calls))
+    _blocked_calls.clear()
+    if hosts:
+        pytest.fail(f"test tried to reach the network: {', '.join(hosts)}; mock that call")
 
 
 # --------------------------------------------------------------------------- #
@@ -201,7 +266,7 @@ def _fake_embed_texts(texts):
 
     dim = get_settings().embed_dim
     out = []
-    for i, t in enumerate(texts or []):
+    for t in texts or []:
         # deterministic, non-zero vector of the correct dim
         base = (abs(hash(t)) % 97 + 1) / 100.0
         out.append([base + (j % 5) * 0.001 for j in range(dim)])
@@ -243,6 +308,10 @@ async def _fake_fetch_text(url, *, headers=None, retries=2, timeout=25.0):
 
 async def _fake_fetch_bytes(url, *, headers=None, retries=2, max_bytes=8_000_000):
     return b"%PDF-1.4 fake pdf bytes"
+
+
+async def _fake_lookup_oa(doi):
+    return None
 
 
 async def _fake_check_url_alive(url):
@@ -304,6 +373,7 @@ def patch_seams(monkeypatch):
       * snowball.expand_citations                (researcher imports it locally)
       * embedder.* and reranker.*                (used by vector_store + scoring)
       * researcher.fetch_text                    (`from ...utils.http import fetch_text`)
+      * fulltext.fetch_text / fetch_bytes / unpaywall.lookup_oa  (DOI + OA lookups)
       * verifier.check_url_alive                 (`from ...utils.http import check_url_alive`)
     """
     import importlib
@@ -320,9 +390,8 @@ def patch_seams(monkeypatch):
     moderator_node = importlib.import_module("advanced_web_search.graph.nodes.moderator")
     gap_node = importlib.import_module("advanced_web_search.graph.nodes.gap")
     synth_node = importlib.import_module("advanced_web_search.graph.nodes.synthesizer")
-    from advanced_web_search.sources import snowball
-    from advanced_web_search.embeddings import embedder
-    from advanced_web_search.embeddings import reranker
+    from advanced_web_search.embeddings import embedder, reranker
+    from advanced_web_search.sources import fulltext, snowball
     from advanced_web_search.utils import http
 
     # LLM
@@ -358,6 +427,9 @@ def patch_seams(monkeypatch):
     monkeypatch.setattr(researcher_node, "fetch_text", _fake_fetch_text)
     monkeypatch.setattr(verifier_node, "fetch_text", _fake_fetch_text)
     monkeypatch.setattr(verifier_node, "check_url_alive", _fake_check_url_alive)
+    monkeypatch.setattr(fulltext, "fetch_text", _fake_fetch_text)
+    monkeypatch.setattr(fulltext, "fetch_bytes", _fake_fetch_bytes)
+    monkeypatch.setattr(fulltext.unpaywall, "lookup_oa", _fake_lookup_oa)
     monkeypatch.setattr(http, "fetch_text", _fake_fetch_text)
     monkeypatch.setattr(http, "fetch_bytes", _fake_fetch_bytes)
     monkeypatch.setattr(http, "check_url_alive", _fake_check_url_alive)

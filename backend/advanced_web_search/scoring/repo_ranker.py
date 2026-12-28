@@ -217,7 +217,7 @@ async def score_repos(
         except Exception as exc:
             log.warning("scoring repo %s failed: %s", repo.get("full_name"), exc)
             final_score = 0.0
-            breakdown = {k: 0.0 for k in _SIGNALS}
+            breakdown = dict.fromkeys(_SIGNALS, 0.0)
             breakdown.update({"final": 0.0, "match_score": 0, "weights": norm_w,
                               "reranker_degraded": bool(degraded)})
         out.append({**repo, "score": breakdown, "final_score": final_score, "kept": final_score >= 0.35})

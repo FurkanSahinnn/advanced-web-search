@@ -152,7 +152,7 @@ def _authority(src: dict) -> float:
     # web domain-trust
     if not host:
         return 0.5
-    if host.endswith(".gov") or host.endswith(".edu") or ".ac." in f".{host}":
+    if host.endswith((".gov", ".edu")) or ".ac." in f".{host}":
         return 0.9
     if host in _REPUTABLE_HOSTS:
         return _REPUTABLE_HOSTS[host]

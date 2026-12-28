@@ -8,13 +8,13 @@ The autouse ``patch_seams`` fixture (conftest) already fakes reranker/http.
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 
 from advanced_web_search.db import repositories as repo
 from advanced_web_search.github import client as gh_client
 from advanced_web_search.github.client import RateInfo, RepoSearchResult
-import importlib
-
 from advanced_web_search.graph.repo import builder as repo_builder
 from advanced_web_search.graph.repo import runner as repo_runner
 from advanced_web_search.llm.errors import LLMError
