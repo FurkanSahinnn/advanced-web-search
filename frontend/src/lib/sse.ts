@@ -242,8 +242,8 @@ function useEventStream<S extends StreamBase>(
           : { ...empty(), status: "connecting" as const },
     [id, box, empty],
   );
-  const current = useRef(state);
-  current.current = state;
+  // Ahead of `box` until React has rendered; what `received` counts is in here.
+  const newest = useRef(box);
 
   const reopen = useCallback(() => {
     setReopenKey((k) => k + 1);
@@ -256,20 +256,18 @@ function useEventStream<S extends StreamBase>(
     }
     if (received.current.id !== id) received.current = { id, seq: 0 };
 
-    // The newest state, ahead of what React has rendered.
-    let latest: S =
-      current.current.status === "idle" || reopenKey > 0
-        ? {
-            ...current.current,
-            status: "connecting",
-            pause: null,
-            error: null,
-            ...("awaitingApproval" in current.current
-              ? { awaitingApproval: false }
-              : {}),
-          }
-        : current.current;
-    const publish = () => setBox({ id, state: latest });
+    const known = newest.current.id === id ? newest.current.state : empty();
+    let latest: S = {
+      ...known,
+      status: "connecting",
+      pause: null,
+      error: null,
+      ...("awaitingApproval" in known ? { awaitingApproval: false } : {}),
+    };
+    const publish = () => {
+      newest.current = { id, state: latest };
+      setBox(newest.current);
+    };
     publish();
 
     let es: EventSource | null = null;
@@ -372,7 +370,7 @@ function useEventStream<S extends StreamBase>(
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("online", onWake);
     };
-  }, [id, reopenKey, urlOf, reduce]);
+  }, [id, reopenKey, urlOf, empty, reduce]);
 
   return [state, { connection, reopen }];
 }
