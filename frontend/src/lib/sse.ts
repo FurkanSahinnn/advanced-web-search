@@ -164,8 +164,11 @@ function reduceBase(d: Draft<StreamBase>, ev: ResearchEvent): void {
       s.activeNode = null;
       break;
     case "status":
-      if (ev.data?.status === "queued") s.status = "queued";
-      else if (ev.data?.status === "running") s.status = "running";
+      if (ev.data?.status === "queued") {
+        s.status = "queued";
+        s.pause = null;
+        s.error = null;
+      } else if (ev.data?.status === "running") s.status = "running";
       break;
     case "node_started":
       if (ev.node) s.activeNode = ev.node;
@@ -451,6 +454,7 @@ function reduceResearch(d: Draft<ResearchInternal>, ev: ResearchEvent): void {
       break;
     case "status":
       s.statusMessage = (ev.data?.status as string) ?? null;
+      s.awaitingApproval = false;
       break;
     case "plan": {
       // The whole tree: planning steps after the first renumber the subtopics.
@@ -603,6 +607,10 @@ function reduceRepo(d: Draft<RepoState>, ev: ResearchEvent): void {
   const s = d.state;
 
   switch (ev.type) {
+    case "run_started":
+      // A search that is run again starts over.
+      Object.assign(s, { ...emptyRepo(), events: [ev], status: s.status });
+      break;
     case "plan":
       if (ev.data?.intent) s.intent = ev.data.intent as string;
       break;
