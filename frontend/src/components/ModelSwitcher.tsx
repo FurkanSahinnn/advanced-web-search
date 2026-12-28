@@ -155,6 +155,7 @@ export function ModelSwitcher({ className }: { className?: string }) {
           {cli && cli.models.length > 0 && (
             <div className="mt-2 border-t border-[var(--color-border-strong)] px-2 pb-1 pt-3">
               <CliModelPicker
+                stacked
                 status={cli}
                 value={active_llm}
                 allowOther={false}

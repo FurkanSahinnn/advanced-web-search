@@ -272,6 +272,12 @@ export const api = {
     request<RepoSearchDetail>(`/api/repo/searches/${id}`),
   deleteRepoSearch: (id: number | string) =>
     request<{ ok: boolean }>(`/api/repo/searches/${id}`, { method: "DELETE" }),
+  /** Run a failed search again, optionally with another model backend. */
+  resumeRepoSearch: (id: number | string, body: ResumeRequest = {}) =>
+    request<RepoSearchOut>(`/api/repo/searches/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   cancelRepoSearch: (id: number | string) =>
     request<{ ok: boolean }>(`/api/repo/searches/${id}/cancel`, {
       method: "POST",

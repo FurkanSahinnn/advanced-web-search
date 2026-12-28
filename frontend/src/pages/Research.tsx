@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, X, Terminal, ChevronDown, ChevronUp } from "lucide-react";
+import { cn } from "../lib/cn";
 import { api } from "../lib/api";
 import { useRunStream } from "../lib/sse";
 import type { RunStatus } from "../lib/sse";
@@ -245,7 +246,7 @@ export function Research() {
     ? (stream.pause ?? {
         reason: storedRun?.pause_reason ?? "interrupted",
         message: storedRun?.pause_message ?? "",
-        provider: null,
+        provider: storedRun?.pause_provider ?? null,
         resume_at: storedRun?.resume_at ?? null,
       })
     : null;
@@ -290,7 +291,7 @@ export function Research() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] flex-col">
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col max-lg:overflow-y-auto">
       {/* Header */}
       <div className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-2.5">
         <Button
@@ -349,7 +350,7 @@ export function Research() {
       )}
       {runId != null && (pause || hasFailed) && (
         <RunRecovery
-          runId={runId}
+          onResume={(body) => api.resume(runId, body)}
           pause={pause}
           error={stream.error ?? storedRun?.error ?? null}
           onResumed={stream.reopen}
@@ -359,7 +360,11 @@ export function Research() {
 
       {/* 3-region layout — resizable columns (drag the dividers) */}
       <div
-        className="flex min-h-0 flex-1 flex-col lg:flex-row"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col lg:flex-row",
+          // On a small screen the panel above would squeeze these to nothing.
+          (pause || hasFailed) && "max-lg:min-h-[85vh] max-lg:shrink-0",
+        )}
         style={
           {
             "--left-w": `${left.size}px`,

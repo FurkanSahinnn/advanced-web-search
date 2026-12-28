@@ -17,6 +17,8 @@ import { Spinner } from "../components/ui/spinner";
 import { StatusBadge } from "../components/StatusBadge";
 import { RepoGrid } from "../components/RepoCard";
 import { RepoTrace } from "../components/RepoTrace";
+import { RunRecovery } from "../components/RunRecovery";
+import { RunWarnings } from "../components/RunWarnings";
 
 export function RepoResults() {
   const { searchId } = useParams<{ searchId: string }>();
@@ -139,6 +141,22 @@ export function RepoResults() {
         </div>
       </div>
 
+      {effectiveStatus === "error" && (
+        <div className="mb-4 overflow-hidden rounded-[var(--radius)] border border-[var(--color-border)] *:border-b-0">
+          <RunRecovery
+            onResume={(body) => api.resumeRepoSearch(sid, body)}
+            pause={null}
+            error={stream.error ?? detail?.error ?? null}
+            onResumed={stream.reopen}
+          />
+        </div>
+      )}
+      {stream.warnings.length > 0 && (
+        <div className="mb-4 *:border-b-0 *:px-0 *:py-0">
+          <RunWarnings warnings={stream.warnings} />
+        </div>
+      )}
+
       <div className="mb-4">
         <RepoTrace events={traceEvents} activeNode={stream.activeNode} />
       </div>
@@ -171,7 +189,7 @@ export function RepoResults() {
           <Spinner size={16} />
           {t("repo.searching")}
         </div>
-      ) : mergedCards.length === 0 ? (
+      ) : mergedCards.length === 0 && effectiveStatus === "error" ? null : mergedCards.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--color-faint)]">
           {t("repo.noResults")}
         </p>

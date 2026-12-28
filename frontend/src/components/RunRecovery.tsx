@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
 import { formatReset } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import {
@@ -12,7 +11,7 @@ import {
 import type { RunPause } from "../lib/sse";
 import { useCliAutoRefresh, useSettings } from "../lib/settings-store";
 import { useNow } from "../lib/useNow";
-import type { ActiveLLM } from "../lib/types";
+import type { ActiveLLM, ResumeRequest } from "../lib/types";
 import { CliStateHelp } from "./CliStateHelp";
 import { useAction } from "./settings/shared";
 import { Button } from "./ui/button";
@@ -25,12 +24,12 @@ import { Spinner } from "./ui/spinner";
  * Used for paused runs and, without `pause`, for failed ones.
  */
 export function RunRecovery({
-  runId,
+  onResume,
   pause,
   error,
   onResumed,
 }: {
-  runId: number;
+  onResume: (body: ResumeRequest) => Promise<unknown>;
   pause: RunPause | null;
   error: string | null;
   onResumed: () => void;
@@ -67,7 +66,7 @@ export function RunRecovery({
 
   const resume = (active_llm?: ActiveLLM) =>
     run(async () => {
-      await api.resume(runId, active_llm ? { active_llm } : {});
+      await onResume(active_llm ? { active_llm } : {});
       onResumed();
     });
 

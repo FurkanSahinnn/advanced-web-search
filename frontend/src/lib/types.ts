@@ -189,6 +189,7 @@ export interface RunOut {
   // Why a paused run stopped and, for a usage limit, when it can go on (ISO UTC).
   pause_reason?: PauseReason | null;
   pause_message?: string | null;
+  pause_provider?: string | null;
   resume_at?: string | null;
   // The settings this run was started with (depth, weights, report languages…).
   config?: Record<string, unknown> | null;
