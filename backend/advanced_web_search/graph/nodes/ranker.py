@@ -14,16 +14,19 @@ from typing import Any
 from ...db import repositories
 from ...embeddings import reranker
 from ...scoring.ranker import score_sources
-from ..events import emit, model_load_pending
+from ..events import emit
+from .common import ensure_models, traced
 
 
 def _dedup_by_id(cands: list[dict]) -> list[dict]:
     """Collapse duplicate candidate dicts by source id (first wins).
 
-    Candidates without an id are kept as-is (cannot be keyed). Idempotent.
+    ``subtopic_ids`` collects every sub-question the source was found for, so that it
+    counts as coverage for all of them. Candidates without an id are kept as-is
+    (cannot be keyed). Idempotent.
     """
     out: list[dict] = []
-    seen: set = set()
+    seen: dict = {}
     for c in cands:
         if not isinstance(c, dict):
             continue
@@ -31,13 +34,22 @@ def _dedup_by_id(cands: list[dict]) -> list[dict]:
         if cid is None:
             out.append(c)
             continue
+        topics = c.get("subtopic_ids") or [c.get("subtopic_id")]
         if cid in seen:
+            first = seen[cid]
+            first["subtopic_ids"] += [
+                t for t in topics if t is not None and t not in first["subtopic_ids"]
+            ]
+            for k in ("abstract", "full_text", "venue", "published_date", "cited_by_count"):
+                if first.get(k) is None:  # another provider may know more about it
+                    first[k] = c.get(k)
             continue
-        seen.add(cid)
-        out.append(c)
+        seen[cid] = {**c, "subtopic_ids": [t for t in topics if t is not None]}
+        out.append(seen[cid])
     return out
 
 
+@traced("ranker")
 async def ranker(state: dict) -> dict:
     run_id = state["run_id"]
     emit("node_started", run_id, node="ranker", message="Scoring sources")
@@ -71,19 +83,13 @@ async def ranker(state: dict) -> dict:
     # Per-subtopic absolute rerank confidence (mean of the top-k sources'
     # batch-independent cross-encoder relevance prob), surfaced to the gap node
     # for CRAG sufficiency grading. Keyed by str(subtopic_id) so it stays
-    # msgpack/JSON-safe in the checkpointed state. Empty when the reranker is in
-    # identity/degraded mode (no absolute signal) — the gap node then falls back
+    # msgpack/JSON-safe in the checkpointed state. Empty when the reranker is
+    # degraded (no absolute signal) — the gap node then falls back
     # to the source-count proxy.
     rerank_confidence: dict[str, float] = {}
 
-    # If the researcher skipped reranking (every subtopic had <= max_sources
-    # candidates), the cross-encoder first loads HERE — warn the UI before the
-    # first-use load/download so the run doesn't look frozen. One-shot: a single
-    # peek before the sequential scoring loop (no-op once the model is resident).
     if groups:
-        _msg = model_load_pending("rerank")
-        if _msg:
-            emit("log", run_id, node="ranker", message=_msg)
+        await ensure_models(run_id, "ranker", ["rerank"])
 
     for subtopic_id, group in groups.items():
         query = question_of.get(subtopic_id, "")
@@ -136,15 +142,15 @@ async def ranker(state: dict) -> dict:
                 kept_list.append(base)
 
     # Surface a silent quality collapse: if scoring ran the reranker but it had
-    # degraded to identity mode, the dominant 0.40 relevance signal was just
-    # provider order. Read the mode AFTER scoring (a no-op load-free check) and
+    # degraded to lexical mode, the dominant 0.40 relevance signal was just
+    # shared words. Read the mode AFTER scoring (a no-op load-free check) and
     # tell the trace + the report scorecard so the drop isn't invisible. Gate on
     # scored_any so a run where every group failed to score (reranker never
     # invoked) isn't mislabeled as degraded.
-    degraded = scored_any and reranker.current_mode() == "identity"
+    degraded = scored_any and reranker.current_mode() == "lexical"
     if degraded:
         emit("log", run_id, node="ranker",
-             message="reranker unavailable — relevance ranking degraded to source order",
+             message="reranker unavailable — relevance ranking degraded to shared words",
              degraded=True)
 
     out: dict = {"ranked_sources": _dedup_by_id(kept_list), "reranker_degraded": degraded}

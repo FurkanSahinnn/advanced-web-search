@@ -236,16 +236,32 @@ def set_subtopic_status(subtopic_id: int, status: str) -> None:
 # --------------------------------------------------------------------------- #
 
 def upsert_source(run_id: int, cand: dict) -> int:
-    """Insert (or fetch existing) a source by (run_id, canonical_id). Returns source id."""
+    """Insert a source, or complete the stored one, by (run_id, canonical_id). Returns its id.
+
+    The same work is often found again by another provider or sub-question. Fields the
+    first hit lacked are filled in, and longer text replaces shorter text.
+    """
     authors = json.dumps(cand.get("authors") or [], ensure_ascii=False)
     raw = json.dumps(cand.get("raw") or {}, ensure_ascii=False)[:200_000]
 
     def _do(c: sqlite3.Connection) -> int:
         existing = c.execute(
-            "SELECT id FROM sources WHERE run_id=? AND canonical_id=?",
+            "SELECT * FROM sources WHERE run_id=? AND canonical_id=?",
             (run_id, cand["canonical_id"]),
         ).fetchone()
         if existing:
+            changes: dict[str, Any] = {
+                k: cand[k] for k in ("venue", "published_date", "pdf_url", "cited_by_count")
+                if existing[k] is None and cand.get(k) is not None
+            }
+            for k in ("abstract", "full_text"):
+                if len(cand.get(k) or "") > len(existing[k] or ""):
+                    changes[k] = cand[k]
+            if json.loads(existing["authors"] or "[]") == [] and cand.get("authors"):
+                changes["authors"] = authors
+            if changes:
+                sets = ", ".join(f"{k}=?" for k in changes)
+                c.execute(f"UPDATE sources SET {sets} WHERE id=?", (*changes.values(), existing["id"]))
             return int(existing["id"])
         cur = c.execute(
             """INSERT INTO sources(run_id, subtopic_id, canonical_id, kind, provider, title,
@@ -268,26 +284,30 @@ def set_source_fulltext(source_id: int, full_text: str) -> None:
         c.execute("UPDATE sources SET full_text=? WHERE id=?", (full_text, source_id))
 
 
-def add_chunks(
-    source_id: int, texts: list[str], raw_texts: Optional[list[str]] = None
-) -> list[int]:
-    """Insert chunk rows; `texts` is the indexed (possibly contextualized) text.
+def sync_chunks(
+    source_id: int, texts: list[str], raw_texts: list[str]
+) -> tuple[list[int], list[int]]:
+    """Make the source's chunks equal to ``texts``. Returns (chunk ids, removed ids).
 
-    When ``raw_texts`` is given (Contextual Retrieval on), ``text`` holds the
-    contextualized string that FTS indexes + the embedder embeds, while
-    ``raw_text`` keeps the original un-prefixed chunk for clean display. When it
-    is None ``raw_text`` stays NULL and readers COALESCE back to ``text``.
+    ``texts`` is what gets indexed (with the source's title in front of each chunk),
+    ``raw_texts`` the bare chunk that is shown and quoted. Chunks with the same text
+    are left alone, so indexing a source again costs nothing.
     """
-    def _do(c: sqlite3.Connection) -> list[int]:
-        ids: list[int] = []
-        for i, t in enumerate(texts):
-            raw = raw_texts[i] if raw_texts is not None and i < len(raw_texts) else None
-            cur = c.execute(
+    def _do(c: sqlite3.Connection) -> tuple[list[int], list[int]]:
+        old = c.execute(
+            "SELECT id, text FROM chunks WHERE source_id=? ORDER BY ordinal, id", (source_id,)
+        ).fetchall()
+        if [o["text"] for o in old] == texts:
+            return [int(o["id"]) for o in old], []
+        c.execute("DELETE FROM chunks WHERE source_id=?", (source_id,))
+        ids = [
+            int(c.execute(
                 "INSERT INTO chunks(source_id, ordinal, text, raw_text) VALUES(?,?,?,?)",
-                (source_id, i, t, raw),
-            )
-            ids.append(int(cur.lastrowid))
-        return ids
+                (source_id, i, text, raw),
+            ).lastrowid)
+            for i, (text, raw) in enumerate(zip(texts, raw_texts))
+        ]
+        return ids, [int(o["id"]) for o in old]
 
     return run_in_tx(_do)
 
@@ -495,6 +515,14 @@ def add_run_query(run_id: int, subtopic_id: Optional[int], research_round: int,
         return int(cur.lastrowid)
 
     return run_in_tx(_do)
+
+
+def delete_run_queries(run_id: int, research_round: int) -> None:
+    """Forget the queries of a round that is about to be run again."""
+    with tx() as c:
+        c.execute(
+            "DELETE FROM run_queries WHERE run_id=? AND round=?", (run_id, research_round)
+        )
 
 
 def get_run_queries(run_id: int) -> list[dict]:

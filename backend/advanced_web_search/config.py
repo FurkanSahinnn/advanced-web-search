@@ -105,14 +105,12 @@ DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
 # report is not rejected with a 400. Reasoning models also spend this budget on
 # thinking; llm.provider adds headroom for that on top. The old hard-coded 4000
 # truncated long reports mid-section.
-# Two deeper-quality knobs ride along on the preset (the project's "one user
+# Quality and cost knobs that ride along on the preset (the project's "one user
 # choice drives everything" convention):
-#   self_refine  -> run a reflect-then-revise (Self-Refine) critic pass over the
-#                   synthesized report before claim extraction. Off for the fast
-#                   presets (extra LLM calls); on for deep/exhaustive.
-#   entail_votes -> how many independent samples the verifier draws per
-#                   (claim, passage) entailment judgement, taking the majority
-#                   verdict (self-consistency). 1 = today's single-sample path.
+#   evidence_chars -> how much source text the report prompt may carry. Models with
+#                   a small context get less, see graph/nodes/common.text_limit().
+#   self_refine  -> critique the draft against the evidence, then revise it once.
+#                   Off for the fast presets (two extra LLM calls per language).
 #   crag         -> Corrective-RAG sufficiency gate in the gap node: grade each
 #                   sub-question by the ranker's ABSOLUTE rerank confidence
 #                   (Correct/Ambiguous/Incorrect) instead of a raw kept-source
@@ -124,50 +122,57 @@ DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
 #                   retrieved: a one-shot (round 1) pass that proposes new angles
 #                   the sources reveal but the planner missed (additive, deduped,
 #                   capped). Biased additive to avoid oscillation. Deep+ only.
-#   contextual_retrieval -> Anthropic-style Contextual Retrieval at ingest: prepend
-#                   a 1-sentence situating blurb (one batched local-LLM call per
-#                   source group, metadata fallback) to each chunk BEFORE embedding
-#                   + FTS indexing, so a chunk that lost its document context still
-#                   matches. Raw chunk is kept separately for display. Deep+ only.
-#   verifier_escalation -> when an entailment verdict comes back CONTESTED
-#                   (unsupported/partial), re-check that claim ONCE with a stronger
-#                   model (next Ollama tier, RAM-clamped, or the provider's strong
-#                   cloud sibling) and adopt the verdict only if MORE supportive —
-#                   rescuing small-model false negatives. Deep+ only.
+#   max_citations -> how many claim/source pairs the verifier checks. They are
+#                   judged in batches, so this drives the number of verifier calls.
+#   second_look  -> judge the claims that no source backed once more, in ONE batch
+#                   and with more of the source text.
+#   verifier_escalation -> use a stronger model for that second look when there is
+#                   one (next Ollama tier, RAM-clamped, or the provider's strong
+#                   cloud sibling). Deep+ only.
+#   max_llm_calls -> backstop for the whole run, about twice what a clean pass
+#                   needs. When it is reached, optional calls are skipped and the
+#                   user is told; the report itself is always written.
 DEPTH_PRESETS: dict[str, dict] = {
     "quick": {
         "max_subtopics": 4, "results_per_source": 6, "max_sources_per_subtopic": 12,
         "max_research_rounds": 1, "snowball": False, "snowball_top_k": 0,
         "bilingual": False, "recursion_depth": 1, "report_max_tokens": 4000,
-        "self_refine": False, "entail_votes": 1, "query_variants": 1, "crag": False,
-        "outline_revision": False, "contextual_retrieval": False,
-        "verifier_escalation": False,
+        "evidence_chars": 24_000, "self_refine": False, "query_variants": 1,
+        "crag": False, "outline_revision": False, "max_citations": 20,
+        "second_look": False, "verifier_escalation": False, "max_llm_calls": 14,
     },
     "standard": {
         "max_subtopics": 8, "results_per_source": 8, "max_sources_per_subtopic": 20,
         "max_research_rounds": 2, "snowball": False, "snowball_top_k": 0,
         "bilingual": True, "recursion_depth": 1, "report_max_tokens": 6000,
-        "self_refine": False, "entail_votes": 1, "query_variants": 3, "crag": True,
-        "outline_revision": False, "contextual_retrieval": False,
-        "verifier_escalation": False,
+        "evidence_chars": 40_000, "self_refine": False, "query_variants": 3,
+        "crag": True, "outline_revision": False, "max_citations": 30,
+        "second_look": True, "verifier_escalation": False, "max_llm_calls": 24,
     },
     "deep": {
         "max_subtopics": 12, "results_per_source": 10, "max_sources_per_subtopic": 30,
         "max_research_rounds": 3, "snowball": True, "snowball_top_k": 8,
         "bilingual": True, "recursion_depth": 2, "report_max_tokens": 8000,
-        "self_refine": True, "entail_votes": 3, "query_variants": 3, "crag": True,
-        "outline_revision": True, "contextual_retrieval": True,
-        "verifier_escalation": True,
+        "evidence_chars": 70_000, "self_refine": True, "query_variants": 3,
+        "crag": True, "outline_revision": True, "max_citations": 40,
+        "second_look": True, "verifier_escalation": True, "max_llm_calls": 36,
     },
     "exhaustive": {
         "max_subtopics": 18, "results_per_source": 12, "max_sources_per_subtopic": 45,
         "max_research_rounds": 4, "snowball": True, "snowball_top_k": 15,
         "bilingual": True, "recursion_depth": 2, "report_max_tokens": 8000,
-        "self_refine": True, "entail_votes": 3, "query_variants": 3, "crag": True,
-        "outline_revision": True, "contextual_retrieval": True,
-        "verifier_escalation": True,
+        "evidence_chars": 100_000, "self_refine": True, "query_variants": 3,
+        "crag": True, "outline_revision": True, "max_citations": 60,
+        "second_look": True, "verifier_escalation": True, "max_llm_calls": 46,
     },
 }
+# Ollama loads a model with a 4k context unless told otherwise and then silently
+# drops the start of a longer prompt, i.e. the evidence. The limits below are
+# characters of quoted text per prompt and leave room for the answer.
+LOCAL_CONTEXT_TOKENS = 12_288
+LOCAL_TEXT_CHARS = 12_000
+# A self-hosted endpoint does not tell its context size.
+CUSTOM_TEXT_CHARS = 24_000
 DEFAULT_DEPTH = "quick"
 
 
@@ -319,7 +324,7 @@ class Settings(BaseSettings):
     max_subtopics: int = 12
     results_per_source: int = 8
     max_sources_per_subtopic: int = 25
-    verifier_max_iterations: int = 2
+    verifier_max_iterations: int = 1  # rewrites after verification; 0 turns them off, 1 is the most
     require_approval: bool = True  # HITL gate before expensive retrieval
 
     # --- comprehensiveness / deep-search ---

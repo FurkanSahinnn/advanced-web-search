@@ -37,21 +37,28 @@ def warn_llm(exc: BaseException, *, node: Optional[str] = None, note: str = "") 
     A fan-out hits the same failure many times, so each (kind, provider, note) is
     reported once per run. No-op outside a run.
     """
-    ctx = _RUN_CTX.get()
-    if ctx is None:
-        return
     err = exc if isinstance(exc, LLMError) else from_exception(exc)
-    key = (err.kind, err.provider, note)
-    if key in ctx["warned"]:
+    warn(err.kind, f"{err.message} {note}".strip(), node=node, provider=err.provider, note=note)
+
+
+def warn(
+    kind: str, message: str, *, node: Optional[str] = None, provider: str = "", note: str = ""
+) -> None:
+    """Tell the UI, once per run, that the run goes on with less than planned.
+
+    Besides the LLM error kinds, ``kind`` is "budget", "embeddings" or "reranker".
+    """
+    ctx = _RUN_CTX.get()
+    key = (kind, provider, note)
+    if ctx is None or key in ctx["warned"]:
         return
     ctx["warned"].add(key)
-    message = f"{err.message} {note}".strip()
     _write({
         "type": "llm_warning",
         "run_id": ctx["run_id"],
         "node": node,
         "message": message,
-        "data": {"kind": err.kind, "message": message, "provider": err.provider},
+        "data": {"kind": kind, "message": message, "provider": provider},
     })
 
 
@@ -98,40 +105,3 @@ def _write(frame: dict) -> None:
         writer(frame)
     except Exception:
         pass
-
-
-def model_load_pending(kind: str) -> Optional[str]:
-    """Return a user-facing 'loading model' notice if ``kind``'s model is not yet
-    resident (peek only — never triggers a load), else ``None``.
-
-    ``kind`` is ``"embed"`` or ``"rerank"``. The first use of either model lazily
-    loads it and, on a fresh machine, downloads weights from HuggingFace (the
-    embedder is ~2.3 GB) — a multi-minute step during which a research run
-    otherwise looks frozen with no progress. Nodes call this right before the
-    first embed/rerank to surface a ``log`` frame explaining the wait. Fully
-    defensive: any failure returns ``None`` (no notice, never raises).
-    """
-    try:
-        if kind == "embed":
-            from ..embeddings import embedder
-
-            if embedder.is_loaded():
-                return None
-            return (
-                "Loading embedding model (first use). If not cached this downloads "
-                "~2.3 GB from HuggingFace once and can take several minutes — set "
-                "HF_TOKEN for faster, rate-limit-free downloads."
-            )
-        if kind == "rerank":
-            from ..embeddings import reranker
-
-            if reranker.current_mode() is not None:
-                return None
-            return (
-                "Loading reranker model (first use). If not cached this downloads "
-                "~1 GB from HuggingFace once and can take a minute — set HF_TOKEN "
-                "for faster, rate-limit-free downloads."
-            )
-    except Exception:
-        return None
-    return None

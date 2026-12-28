@@ -11,16 +11,18 @@ from sse_starlette.sse import EventSourceResponse
 from ..config import language_name
 from ..db import repositories
 from ..graph import runner
+from ..graph.nodes.common import text_limit
 from ..llm.errors import LLMError
 from ..llm.provider import chat
 from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, RunOut
 from ..retrieval import vector_store
-from ..utils.text import detect_language, truncate
+from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
+from ..utils.text import detect_language
 from .routes_projects import _run_out
 
 # Ask-the-Report retrieval/answer budget.
 _ASK_TOP_K = 8
-_ASK_CHUNK_CHARS = 700
+_ASK_CONTEXT_CHARS = 12_000
 _ASK_MAX_TOKENS = 800
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
@@ -103,18 +105,18 @@ async def ask_run(run_id: int, body: AskRequest) -> AskAnswerOut:
     except Exception:
         hits = []
 
-    order_sids: list[int] = []
-    chunks_by_sid: dict[int, list[str]] = {}
-    for h in hits or []:
-        sid = h.get("source_id")
-        if not isinstance(sid, int):
-            continue
-        if sid not in chunks_by_sid:
-            chunks_by_sid[sid] = []
-            order_sids.append(sid)
-        text = h.get("text") or ""
-        if text:
-            chunks_by_sid[sid].append(text)
+    # Source titles for the numbered excerpt block. Defensive like the rest of
+    # this handler: a DB read hiccup degrades to blank titles, never a 500.
+    titles: dict[int, str] = {}
+    for sid in {h["source_id"] for h in hits}:
+        try:
+            row = await asyncio.to_thread(repositories.get_source, sid)
+        except Exception:
+            row = None
+        titles[sid] = (row or {}).get("title") or ""
+    context, order_sids = excerpts_by_source(
+        hits, titles, text_limit("synthesizer", _ASK_CONTEXT_CHARS)
+    )
 
     if not order_sids:
         # Nothing relevant in this run's sources — be honest, don't hallucinate.
@@ -124,30 +126,11 @@ async def ask_run(run_id: int, body: AskRequest) -> AskAnswerOut:
         return AskAnswerOut(id=ask_id, question=question, answer="",
                             references=[], grounded=False)
 
-    # Source titles for the numbered excerpt block. Defensive like the rest of
-    # this handler: a DB read hiccup degrades to blank titles, never a 500.
-    try:
-        src_rows = await asyncio.gather(
-            *[asyncio.to_thread(repositories.get_source, sid) for sid in order_sids]
-        )
-    except Exception:
-        src_rows = [None] * len(order_sids)
-    titles = {sid: ((row or {}).get("title") or "")
-              for sid, row in zip(order_sids, src_rows)}
-
-    n_of_source = {sid: i + 1 for i, sid in enumerate(order_sids)}
-    blocks = [
-        f"[{n_of_source[sid]}] {titles.get(sid, '')}\n"
-        f"{truncate(' '.join(chunks_by_sid[sid]), _ASK_CHUNK_CHARS)}"
-        for sid in order_sids
-    ]
-    context = "\n\n".join(blocks)
-
     system = (
         "You answer a follow-up question using ONLY the provided numbered source "
         "excerpts from a research run. Cite every factual sentence with an inline "
         "[n] marker matching the excerpts. If the excerpts do not contain the "
-        "answer, say so plainly — NEVER use outside knowledge."
+        "answer, say so plainly — NEVER use outside knowledge. " + UNTRUSTED_RULE
     )
     user = (
         f"QUESTION:\n{question}\n\nSOURCE EXCERPTS:\n{context}\n\n"

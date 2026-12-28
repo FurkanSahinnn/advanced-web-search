@@ -52,7 +52,8 @@ async def comparator(state: dict) -> dict:
     top = cards[: min(5, len(cards))]
     lines = [
         f"- {c.get('full_name')} ({c.get('stars')}★, {c.get('language') or 'n/a'}): "
-        f"{truncate(c.get('ai_summary') or c.get('description') or '', 200)}"
+        + truncate(" ".join(str(c.get(k)) for k in (
+            "ai_summary", "ai_how", "ai_maturity") if c.get(k)) or c.get("description") or "", 600)
         for c in top
     ]
     system = (
