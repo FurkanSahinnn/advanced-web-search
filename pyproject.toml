@@ -41,6 +41,9 @@ dependencies = [
     "selectolax>=0.3.21,<1",     # fast HTML parsing fallback
     "pypdf>=5.1,<8",             # OA PDF -> text for academic full-text grounding
 
+    # --- MCP server: use the app from Claude Code, Codex or OpenCode ---
+    "mcp>=2.4,<3",
+
     # --- System / misc ---
     "psutil>=6.1,<8",            # RAM detection for local-model recommendation
     "orjson>=3.10,<4",

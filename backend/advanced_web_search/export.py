@@ -204,7 +204,7 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
     url = _s(src.get("url")) or _s(src.get("pdf_url"))
     if url:
         fields.append(("url", _bib_verbatim(url)))
-    note_bits = [b for b in (_s(src.get("provider")), _s(src.get("kind"))) if b]
+    note_bits = [b for b in (_integrity_note(src), _s(src.get("provider")), _s(src.get("kind"))) if b]
     if note_bits:
         fields.append(("note", _bib_escape(" / ".join(note_bits))))
 
@@ -257,6 +257,8 @@ def _ris_record(src: dict) -> str:
     abstract = _ris_clean(src.get("abstract"))
     if abstract:
         lines.append(f"AB  - {abstract}")
+    if note := _integrity_note(src):
+        lines.append(f"N1  - {_ris_clean(note)}")
     lines.append("ER  - ")
     return "\n".join(lines)
 
@@ -314,6 +316,8 @@ def _csl_item(src: dict, i: int) -> dict:
     abstract = _s(src.get("abstract"))
     if abstract:
         item["abstract"] = abstract
+    if note := _integrity_note(src):
+        item["note"] = note
     return item
 
 
@@ -362,14 +366,35 @@ def _md_escape(text: str) -> str:
     return _MD_SPECIAL.sub(r"\\\1", text)
 
 
+_NOTICES = {
+    "retracted": "GERİ ÇEKİLDİ / RETRACTED", "concern": "ENDİŞE BİLDİRİMİ / EXPRESSION OF CONCERN",
+    "corrected": "DÜZELTME YAYIMLANDI / CORRECTED",
+}
+
+
+def _integrity_note(src: dict) -> str:
+    """"" or e.g. "RETRACTED (https://doi.org/...)" for a source with a notice."""
+    raw = (src or {}).get("integrity")
+    try:
+        raw = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return ""
+    label = _NOTICES.get(raw.get("status") or "") if isinstance(raw, dict) else None
+    if not label:
+        return ""
+    url = re.sub(r"\s+", "%20", _s(raw.get("notice_url")))
+    return f"{label} ({url})" if url.startswith(("http://", "https://")) else label
+
+
 def _reference_markdown(src: dict) -> str:
     text, link = _reference_parts(src)
+    note = _integrity_note(src)
     # <...> keeps parentheses, underscores and a trailing dot inside the link.
     if link.startswith(("http://", "https://")):
         link = "<" + link.replace("<", "%3C").replace(">", "%3E") + ">"
     else:
         link = _md_escape(link)
-    return f"{_md_escape(text)} {link}".strip()
+    return (f"**{_md_escape(note)}** " if note else "") + f"{_md_escape(text)} {link}".strip()
 
 
 def _reference_html(src: dict) -> str:
@@ -377,7 +402,8 @@ def _reference_html(src: dict) -> str:
     shown = _html.escape(link, quote=True)
     if link.startswith(("http://", "https://")):
         shown = f'<a href="{shown}">{shown}</a>'
-    return f"{_html.escape(text)} {shown}".strip()
+    note = _html.escape(_integrity_note(src))
+    return (f"<strong>{note}</strong> " if note else "") + f"{_html.escape(text)} {shown}".strip()
 
 
 # --------------------------------------------------------------------------- #
@@ -435,6 +461,34 @@ def _grounding_summary(report: Optional[dict]) -> str:
     return f"Kanıt / Grounding: {grounded}/{graded} ({pct}%)"
 
 
+_VERDICT_LABELS = {
+    "supported": "destekleniyor / supported", "partial": "kısmen / partly supported",
+    "unsupported": "desteklenmiyor / not supported", "unverifiable": "denetlenemedi / not checkable",
+}
+_SECOND_OPINION_HEADING = "İkinci görüş / Second opinion"
+
+
+def _second_opinion(review: Optional[dict]) -> tuple[str, list[str]]:
+    """(summary line, one line per disagreement) of a second opinion; ("", []) without one.
+
+    ``review`` is ``{"model", "checked", "agreed", "disagreed", "splits": [{"text",
+    "first", "second", "rationale"}]}``.
+    """
+    if not review or not review.get("checked"):
+        return "", []
+    summary = (
+        f"{_s(review.get('model'))}: {review['checked']} iddia denetlendi / claims checked, "
+        f"{review.get('agreed') or 0} aynı sonuç / same verdict, "
+        f"{review.get('disagreed') or 0} farklı sonuç / different verdict."
+    )
+    lines = []
+    for split in review.get("splits") or []:
+        first, second = (_VERDICT_LABELS.get(split[k], split[k]) for k in ("first", "second"))
+        reason = _s(split.get("rationale"))
+        lines.append(f"{_s(split.get('text'))} — {first} → {second}" + (f": {reason}" if reason else ""))
+    return summary, lines
+
+
 def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[int, dict]]:
     """Pair each source with its true citation number n, in [n] order.
 
@@ -464,8 +518,10 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
 # Markdown report
 # --------------------------------------------------------------------------- #
 
-def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict) -> str:
-    """Project title + root query, the report markdown, then a references list.
+def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict,
+                       review: Optional[dict] = None) -> str:
+    """Project title + root query, the report markdown, a second opinion if there is one
+    (``review``, see ``_second_opinion``), then a references list.
 
     The references are numbered to match the inline [n] markers in the body when
     the report carries a [n]->source mapping (see ``_numbered_refs``).
@@ -489,6 +545,12 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
     if body:
         out.append(body)
         out.append("")
+
+    opinion, splits = _second_opinion(review)
+    if opinion:
+        out += [f"## {_SECOND_OPINION_HEADING}", "", _md_escape(opinion), ""]
+        if splits:
+            out += [f"- {_md_escape(line)}" for line in splits] + [""]
 
     out.append("## Kaynaklar / References")
     out.append("")
@@ -715,6 +777,7 @@ def to_html(
     sources: list[dict],
     project: dict,
     auto_print: bool = False,
+    review: Optional[dict] = None,
 ) -> str:
     """A self-contained, print-friendly HTML document (Ctrl+P -> PDF).
 
@@ -766,6 +829,14 @@ def to_html(
         if grounding_summary else ""
     )
 
+    opinion, splits = _second_opinion(review)
+    opinion_html = (
+        f'<section>\n<h2>{_SECOND_OPINION_HEADING}</h2>\n<p>{_html.escape(opinion)}</p>\n'
+        + ("<ul>" + "".join(f"<li>{_html.escape(line)}</li>" for line in splits) + "</ul>\n"
+           if splits else "")
+        + "</section>"
+    ) if opinion else ""
+
     auto_print_script = (
         "<script>window.addEventListener('load',function(){"
         "setTimeout(function(){window.print();},350);});</script>"
@@ -792,6 +863,7 @@ def to_html(
 <article>
 {body_html}
 </article>
+{opinion_html}
 <section class="aws-refs">
 <h2>Kaynaklar / References</h2>
 {refs_html}

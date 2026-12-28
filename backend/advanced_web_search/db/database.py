@@ -236,6 +236,10 @@ def _apply_migrations(conn) -> None:
     for col in ("config", "decision", "pause_reason", "pause_message", "pause_provider", "resume_at"):
         if col not in rncols:
             conn.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+    if "second_opinion" not in rncols:
+        conn.execute("ALTER TABLE runs ADD COLUMN second_opinion TEXT")
+    if "integrity" not in _column_names(conn, "sources"):
+        conn.execute("ALTER TABLE sources ADD COLUMN integrity TEXT")
     if "config" not in _column_names(conn, "repo_searches"):
         conn.execute("ALTER TABLE repo_searches ADD COLUMN config TEXT")
     _move_run_flags(conn)

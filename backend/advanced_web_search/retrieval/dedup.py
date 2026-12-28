@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from ..sources import integrity
 from ..sources.base import SourceCandidate
 
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
@@ -77,6 +78,8 @@ def _merge_into(base: SourceCandidate, other: SourceCandidate) -> SourceCandidat
     cb_vals = [v for v in (base.cited_by_count, other.cited_by_count) if v is not None]
     if cb_vals:
         base.cited_by_count = max(cb_vals)
+
+    base.integrity = integrity.merge(base.integrity, other.integrity)
 
     # keep OA if either is OA
     base.is_oa = bool(base.is_oa or other.is_oa)

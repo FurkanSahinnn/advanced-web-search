@@ -10,6 +10,7 @@ import argparse
 import errno
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -18,6 +19,12 @@ import urllib.request
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+if sys.argv[1:2] == ["mcp"]:
+    # An agent starts the MCP server inside the project it works on. The .env and data
+    # folder there are not ours, and importing the settings would read them.
+    os.chdir(Path.home())
 
 from . import __version__, paths
 from .config import get_settings
@@ -200,6 +207,12 @@ def _serve(args: argparse.Namespace) -> int:
     os.environ["AWSEARCH_HOST"], os.environ["AWSEARCH_PORT"] = host, str(port)
     get_settings.cache_clear()
 
+    from . import runtime_file
+
+    # uvicorn shuts down on SIGTERM and then raises it again, which would end the
+    # process before the cleanup below.
+    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    runtime_file.write(url)
     stop = threading.Event()
     if not args.no_browser:
         threading.Thread(target=_open_when_ready, args=(url, stop), daemon=True).start()
@@ -220,6 +233,8 @@ def _serve(args: argparse.Namespace) -> int:
         )
     finally:
         stop.set()
+        runtime_file.remove()
+        signal.signal(signal.SIGTERM, before)
     return 0
 
 
@@ -238,6 +253,21 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# mcp
+# --------------------------------------------------------------------------- #
+
+def _configure_mcp(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--url", help="Address of the running app, e.g. http://localhost:8787 (default: find it)")
+
+
+def _mcp(args: argparse.Namespace) -> int:
+    from . import mcp_server
+
+    return mcp_server.run(args.url)
+
+
+# --------------------------------------------------------------------------- #
 # Dispatch
 # --------------------------------------------------------------------------- #
 
@@ -248,6 +278,8 @@ COMMANDS: tuple[Command, ...] = (
             _configure_serve, _serve),
     Command("doctor", "Check which language models can be used, without starting the app.",
             _configure_doctor, _doctor),
+    Command("mcp", "MCP server on stdin/stdout, for Claude Code, Codex or OpenCode. The app must be running.",
+            _configure_mcp, _mcp),
 )
 
 

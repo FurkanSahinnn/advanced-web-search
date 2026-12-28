@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_text
 from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider, bare_doi, extract_arxiv_id
+from .scope import Scope
 
 
 def _unwrap(text: Optional[str]) -> str:
@@ -28,7 +28,7 @@ class ArxivProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         from urllib.parse import urlencode
@@ -39,6 +39,9 @@ class ArxivProvider(SourceProvider):
             "max_results": limit,
             "sortBy": "relevance",
         }
+        if scope and scope.dated:
+            first, last = scope.period("")
+            params["search_query"] += f" AND submittedDate:[{first}0000 TO {last}2359]"
         url = "http://export.arxiv.org/api/query?" + urlencode(params)
         try:
             text = await fetch_text(url)

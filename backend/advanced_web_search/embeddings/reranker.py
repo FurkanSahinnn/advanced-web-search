@@ -54,7 +54,7 @@ def _candidate_models() -> list[str]:
     return ordered
 
 
-def _load():
+def _load(download: bool = True):
     """Lazy singleton load. Without a model the mode is "lexical" until the next try."""
     global _model, _mode, _model_id
     if _mode == "cross_encoder" or (_mode is not None and _cooldown.active):
@@ -71,10 +71,13 @@ def _load():
                 lambda model_id, local: TextCrossEncoder(
                     model_name=model_id, cache_dir=cache_dir, local_files_only=local
                 ),
+                download=download,
             )
         except Exception as exc:
             log.warning("fastembed TextCrossEncoder unavailable: %s", exc)
             loaded = None
+        if loaded is None and not download:
+            return None, "lexical"  # not a failure: the next caller may download it
         if loaded is None:
             log.warning("no reranker model could be loaded; ranking by shared words")
             _cooldown.start()
@@ -156,10 +159,10 @@ def is_loaded() -> bool:
     return _mode == "cross_encoder"
 
 
-def load() -> bool:
+def load(download: bool = True) -> bool:
     """Load (and on first use download) the model. False when there is none; blocks."""
     try:
-        return _load()[1] == "cross_encoder"
+        return _load(download)[1] == "cross_encoder"
     except Exception as exc:
         log.warning("reranker load failed: %s", exc)
         return False

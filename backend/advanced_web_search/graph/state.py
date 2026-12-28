@@ -54,7 +54,7 @@ class ResearchState(TypedDict, total=False):
     gap_min_sources: int
     query_variants: int
     scope: dict[str, Any]           # models.schemas.ResearchScope ({} = no restriction)
-    second_opinion: dict[str, Any]  # ActiveLLM that double-checks the claims ({} = off)
+    second_opinion: dict[str, Any]  # {enabled, model}, see nodes/second_opinion.py
 
     # --- iterative-loop bookkeeping ---
     research_round: int

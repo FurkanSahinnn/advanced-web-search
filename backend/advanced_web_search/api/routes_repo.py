@@ -175,17 +175,13 @@ async def create_repo_search(body: RepoSearchCreate) -> dict:
     return {"search": repo_search_out(row)}
 
 
-@router.get("/repo/trending")
-async def get_trending(
+@router.post("/repo/trending")
+async def start_trending(
     language: Optional[str] = Query(default=None),
     min_stars: Optional[int] = Query(default=None),
     ui_language: str = Query(default="tr"),
 ) -> dict:
-    """Convenience: create a fresh ``mode='trending'`` search for given filters.
-
-    Trending is a browse view with a manual refresh (no polling); each call mints
-    and starts a new search the client then streams.
-    """
+    """Create and start a ``mode='trending'`` search, which the client then streams."""
     filters: dict[str, Any] = {}
     if language:
         filters["language"] = language
@@ -198,6 +194,15 @@ async def get_trending(
     repo_runner.start(sid)
     row = await asyncio.to_thread(repositories.get_repo_search, sid, False)
     return {"search": repo_search_out(row)}
+
+
+@router.get("/repo/trending")
+async def latest_trending(language: Optional[str] = Query(default=None)) -> dict:
+    """The latest trending search (for ``language``), or null. Starts nothing."""
+    rows = await asyncio.to_thread(repositories.list_repo_searches, 500)
+    row = next((r for r in rows if r.get("mode") == "trending"
+                and (_parse_json(r.get("filters"), {}).get("language") or None) == (language or None)), None)
+    return {"search": repo_search_out(row) if row else None}
 
 
 @router.get("/repo/searches", response_model=list[RepoSearchOut])

@@ -466,6 +466,42 @@ async def test_status_of_each_selection(llm, monkeypatch):
     assert await _status() == ("none", "ollama", "ollama_unavailable")
 
 
+@pytest.fixture
+def run_override():
+    yield provider.use_run_llm
+    provider.use_run_llm(None)
+
+
+async def test_a_run_override_beats_the_saved_choice_everywhere(openai, monkeypatch, run_override):
+    """A run resumed elsewhere must not go back to the blocked provider for some roles."""
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_x")
+    vault.set_active_llm("cloud", "openai")
+    repositories.set_setting("model_map", {"synthesizer": "openai/gpt-picked", "verifier": CLOUD})
+    run_override({"kind": "cloud", "provider": "groq"})
+    assert set(provider.effective_model_map().values()) == {CLOUD_DEFAULTS["groq"]}
+    assert provider.escalate("verifier").startswith("groq/")
+    openai.script = ["fine"]
+    assert await provider.chat("synthesizer", MSGS) == "fine"
+    assert openai.models == [CLOUD_DEFAULTS["groq"]]
+    status = await provider.llm_status()
+    assert (status.mode, status.active_provider) == ("cloud", "groq")
+    assert status.default_model == CLOUD_DEFAULTS["groq"]
+
+    run_override(None)
+    status = await provider.llm_status()
+    assert (status.active_provider, status.effective_models.synthesizer) == ("openai", "openai/gpt-picked")
+
+
+async def test_an_exact_model_is_never_replaced(openai):
+    openai.installed = ["qwen3:4b"]
+    vault.set_local_model("qwen3:4b")
+    events.begin_run(1)
+    openai.script = [err(litellm.AuthenticationError)]
+    with pytest.raises(LLMError) as info:
+        await provider.chat_json(CLOUD, MSGS, exact=True)
+    assert info.value.kind == "auth" and openai.models == [CLOUD] and openai.frames == []
+
+
 async def test_auto_mentions_locked_keys(llm):
     vault.setup("pw-123456")
     vault.set_key("openai", "sk-key")

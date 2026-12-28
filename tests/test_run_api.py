@@ -117,7 +117,7 @@ def test_options_belong_to_the_run(client):
         client, depth="deep", weights=weights, max_subtopics=3, report_languages=["en", "tr"],
         scope={"include_domains": ["https://www.Example.com/x", "example.com"], "since": "2024-01-01",
                "kinds": ["academic"]},
-        second_opinion={"kind": "cli", "provider": "codex", "model": None, "effort": None},
+        second_opinion={"enabled": True, "model": "cli/codex/gpt-5#low"},
     )
     config = client.get(f"/api/runs/{run_id}").json()["config"]
     assert (config["depth"], config["max_subtopics"], config["require_approval"]) == ("deep", 3, False)
@@ -125,7 +125,7 @@ def test_options_belong_to_the_run(client):
     assert config["report_languages"] == ["en", "tr"]
     assert config["scope"] == {"include_domains": ["example.com"], "exclude_domains": [],
                                "since": "2024-01-01", "until": None, "kinds": ["academic"]}
-    assert config["second_opinion"]["provider"] == "codex"
+    assert config["second_opinion"] == {"enabled": True, "model": "cli/codex/gpt-5#low"}
     for key in ("depth", "weights", "require_approval", "max_subtopics"):
         assert repositories.get_setting(key) is None
 
@@ -145,8 +145,9 @@ def test_a_saved_setting_survives_a_new_project(client):
     {"scope": {"since": "2025-01-01", "until": "2024-01-01"}},
     {"scope": {"include_domains": ["a.com"], "exclude_domains": ["a.com"]}},
     {"scope": {"kinds": ["gossip"]}},
-    {"second_opinion": {"kind": "auto"}},
-    {"second_opinion": {"kind": "cli", "provider": "nobody"}},
+    {"second_opinion": {"enabled": True, "model": "cli/nobody/x"}},
+    {"second_opinion": {"enabled": True, "model": "gpt-5"}},
+    {"second_opinion": {"kind": "cli", "provider": "codex"}},
 ])
 def test_invalid_options_are_refused(client, bad):
     r = client.post("/api/projects", json={"query": "What does X do?", **bad})

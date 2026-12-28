@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from datetime import date
 from email.utils import parsedate_to_datetime
 from typing import Optional
 
@@ -11,6 +10,7 @@ from ..config import get_settings
 from ..utils.http import get_client
 from ..utils.text import clean_text
 from .base import SourceCandidate, SourceProvider, iso_date
+from .scope import Scope
 
 
 def _date(value: Optional[str]) -> Optional[str]:
@@ -27,6 +27,7 @@ class TavilyProvider(SourceProvider):
     name = "tavily"
     kind = "web"
     requires_key = True
+    filters_domains = True
 
     def enabled(self) -> bool:
         return get_settings().has_tavily
@@ -36,7 +37,7 @@ class TavilyProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         api_key = os.getenv("TAVILY_API_KEY")
@@ -49,6 +50,10 @@ class TavilyProvider(SourceProvider):
             "max_results": limit,
             "search_depth": "advanced",
         }
+        if scope:
+            limits = {"include_domains": list(scope.include), "exclude_domains": list(scope.exclude),
+                      "start_date": scope.since, "end_date": scope.until}
+            payload |= {k: v for k, v in limits.items() if v}
         try:
             client = await get_client()
             resp = await client.post("https://api.tavily.com/search", json=payload)

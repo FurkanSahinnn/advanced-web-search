@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from advanced_web_search.config import DEPTH_PRESETS, LOCAL_TEXT_CHARS
+from advanced_web_search.config import DEPTH_PRESETS, LOCAL_TEXT_CHARS, REPORT_LANGUAGE_NAMES
 from advanced_web_search.db import repositories
 from advanced_web_search.graph import runner
 from advanced_web_search.llm.errors import LLMError
@@ -246,6 +246,52 @@ async def test_without_sources_the_model_is_told_not_to_answer(world):
     assert "NO SOURCE TEXT IS AVAILABLE" in prompt and "from memory" in prompt
     assert not world.prompts("extract") and not world.prompts("judge")
     assert "[" not in repositories.get_report(run_id)["markdown"]  # nothing to cite
+
+
+async def test_the_report_speaks_its_own_language(world, monkeypatch):
+    draft = ("# Paneller\n\n## Q1: Yaşlanma\n\nYavaş yaşlanır [1].\n\n### **Q2.** Q2 2024 verisi\n\n"
+             "Az [2].\n\n## Q3 2024\n\nVar [1].\n\n## Consensus\n\nKaynaklar aynı fikirde [1].")
+
+    async def _stream(role, messages, **kw):
+        world.calls.append(("report", "\n".join(m["content"] for m in messages)))
+        yield draft
+
+    async def _no_summaries(role, messages, **kw):
+        out = await world.chat_json(role, messages, **kw)
+        return {"claims": out["claims"]} if isinstance(out, dict) and "summaries" in out else out
+
+    monkeypatch.setattr(node["synthesizer"], "chat_stream", _stream)
+    monkeypatch.setattr(node["synthesizer"], "chat_json", _no_summaries)
+    run_id = start("quick", languages=("tr",))
+    await run(run_id)
+    prompt = world.prompts("report")[0]
+    assert "'## Uzlaşı'" in prompt and "'## Consensus'" not in prompt
+    assert "never write them" in prompt and "sources you left out" in prompt
+    report = repositories.get_report(run_id)
+    headings = [line for line in report["markdown"].splitlines() if line.startswith("#")]
+    assert headings == ["# Paneller", "## Yaşlanma", "### Q2 2024 verisi", "## Q3 2024", "## Uzlaşı"]
+    assert report["consensus_summary"] == "Kaynaklar aynı fikirde [1]."
+
+
+def test_every_report_language_has_a_consensus_heading():
+    assert set(node["synthesizer"]._CONSENSUS_HEADING) == set(REPORT_LANGUAGE_NAMES)
+
+
+async def test_relevance_is_not_measured_without_embeddings(world, monkeypatch):
+    async def _none(*a):
+        return []
+
+    embedder = node["verifier"].embedder
+    monkeypatch.setattr(embedder, "aembed_query", _none)
+    monkeypatch.setattr(embedder, "aembed_texts", _none)
+    run_id = start("quick")
+    events = await run(run_id)
+    quality = json.loads(repositories.get_report(run_id)["quality"])
+    assert quality["answer_relevance"] is None and quality["embeddings_degraded"]
+    parts = [quality[k] for k in ("groundedness", "citation_precision", "citation_coverage",
+                                  "source_diversity")]
+    assert quality["overall"] == pytest.approx(sum(parts) / 4, abs=1e-3)
+    assert of(events, "report_quality")[0]["data"]["quality"] == quality
 
 
 async def test_critique_and_revision_see_evidence_and_the_whole_draft(world):

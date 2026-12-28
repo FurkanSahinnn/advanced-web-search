@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, iso_date, plain_text
+from .scope import Scope
 
 
 class EuropePmcProvider(SourceProvider):
@@ -23,7 +24,7 @@ class EuropePmcProvider(SourceProvider):
         query: str,
         *,
         limit: int = 8,
-        since: Optional[date] = None,
+        scope: Optional[Scope] = None,
         language: Optional[str] = None,
     ) -> list[SourceCandidate]:
         params = {
@@ -32,6 +33,8 @@ class EuropePmcProvider(SourceProvider):
             "pageSize": limit,
             "resultType": "core",
         }
+        if scope and scope.dated:
+            params["query"] = "({}) AND (FIRST_PDATE:[{} TO {}])".format(query, *scope.period())
         try:
             data = await fetch_json(
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
@@ -102,6 +105,7 @@ class EuropePmcProvider(SourceProvider):
             doi=doi,
             cited_by_count=r.get("citedByCount"),
             is_oa=(r.get("isOpenAccess") == "Y"),
+            integrity=integrity.from_europepmc(r),
             raw=dict(r),
         )
         return cand.normalize()

@@ -36,15 +36,16 @@ def hub_reachable() -> bool:
 
 
 def load_first(
-    candidates: list[str], create: Callable[[str, bool], Any]
+    candidates: list[str], create: Callable[[str, bool], Any], *, download: bool = True
 ) -> Optional[tuple[Any, str]]:
     """The first model that loads, as (model, id); None when none does.
 
     ``create(model_id, local_files_only)`` builds the model. For each id the cached
     copy is preferred; a download is attempted only while the hub is reachable, and
     after one failed download only cached copies of the other ids are considered.
+    With ``download`` off, that is so from the start.
     """
-    can_download: Optional[bool] = None
+    can_download: Optional[bool] = None if download else False
     for model_id in candidates:
         try:
             return create(model_id, True), model_id

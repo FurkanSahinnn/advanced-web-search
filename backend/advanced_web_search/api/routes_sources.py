@@ -25,10 +25,11 @@ async def get_run_report(run_id: int, lang: Optional[str] = None) -> Optional[Re
     row = await asyncio.to_thread(repositories.get_report, run_id, lang)
     if not row:
         return None
-    return report_out(row)
+    return report_out(row, await asyncio.to_thread(repositories.get_run, run_id))
 
 
 @router.get("/runs/{run_id}/reports", response_model=list[ReportOut])
 async def list_run_reports(run_id: int) -> list[ReportOut]:
     rows = await asyncio.to_thread(repositories.get_reports, run_id)
-    return [report_out(r) for r in rows]
+    run = await asyncio.to_thread(repositories.get_run, run_id)
+    return [report_out(r, run) for r in rows]
