@@ -413,8 +413,15 @@ def init_db() -> "_SerializedConnection":
         # 1) relational schema
         conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
 
-        # 1b) idempotent column migrations for already-existing DBs
-        _apply_migrations(conn)
+        # 1b) idempotent column migrations for already-existing DBs. In one transaction,
+        #     so a second process that starts at the same moment sees the added columns.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_migrations(conn)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
         # 2) full-text indexes (external-content FTS5 + sync triggers)
         conn.executescript(_FTS_DDL)

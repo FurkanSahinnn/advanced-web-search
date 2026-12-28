@@ -250,8 +250,9 @@ async def look_up(dois: Iterable[str]) -> dict[str, dict]:
     wanted = list(dict.fromkeys(d.lower() for d in dois if d))
     now = time.monotonic()
     out = {d: _cache[d][1] for d in wanted if d in _cache and now - _cache[d][0] < _CACHE_TTL}
-    # A comma or pipe would end the value inside a filter; hardly any DOI has one.
-    todo = [d for d in wanted if d not in out and not re.search(r"[,|\s]", d)]
+    # A comma or pipe would end the value inside a filter (hardly any DOI has one), and
+    # something that is no DOI at all could make a register refuse the whole batch.
+    todo = [d for d in wanted if d not in out and re.fullmatch(r"10\.\d[\d.]*/[^,|\s]+", d)]
     for ask in (_ask_crossref, _ask_openalex):
         batches = [todo[i:i + _BATCH] for i in range(0, len(todo), _BATCH)]
 

@@ -38,6 +38,7 @@ async def collect() -> dict[str, Any]:
     settings = get_settings()
     custom = vault.current_custom_endpoint()
     cloud = vault.available_cloud_providers()
+    chosen = vault.current_active_llm()["kind"]
     has_custom = bool(custom["base_url"] and custom["model"])
     return {
         "version": __version__,
@@ -53,7 +54,9 @@ async def collect() -> dict[str, Any]:
             "locked": [p for p in vault.cloud_providers_with_keys() if vault.key_is_locked(p)],
         },
         "custom_endpoint": has_custom,
-        "selected_model": status.default_model,
+        # Without a choice of the user, `default_model` names a guess even if nothing runs it.
+        "selected_model": None if status.mode == "none" and chosen == "auto" else status.default_model,
+        "selected_model_usable": status.mode != "none" and status.note is None,
         "ok": bool(cloud or models or has_custom or any(c["state"] == "ready" for c in clis)),
     }
 
@@ -87,7 +90,11 @@ def _print(report: dict[str, Any]) -> None:
     if report["keys"]["locked"]:
         print(f"  Locked keys:  {', '.join(report['keys']['locked'])} (unlock them in Settings)")
     print(f"  Own endpoint: {'configured' if report['custom_endpoint'] else 'none'}")
-    print(f"\nSelected model: {report['selected_model']}")
+    if report["selected_model"]:
+        unusable = "" if report["selected_model_usable"] else " (cannot be used right now)"
+        print(f"\nSelected model: {report['selected_model']}{unusable}")
+    else:
+        print("\nSelected model: none yet, choose one on the app's Home page")
     if report["ok"]:
         print("OK: at least one language model can be used.")
     else:

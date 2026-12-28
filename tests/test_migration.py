@@ -110,3 +110,23 @@ async def test_opening_it_again_changes_nothing(old_db):
     database._conn = None
     await _open()
     assert _content() == first
+
+
+def test_two_processes_do_not_migrate_at_the_same_time(old_db, monkeypatch):
+    # Between "is the column there?" and adding it, the other process must have to wait.
+    real, refused = database._column_names, []
+
+    def _column_names(conn, table):
+        names = real(conn, table)
+        other = sqlite3.connect(get_settings().db_path, timeout=0)
+        try:
+            other.execute("ALTER TABLE runs ADD COLUMN config TEXT")
+        except sqlite3.OperationalError as exc:
+            refused.append(str(exc))
+        finally:
+            other.close()
+        return names
+
+    monkeypatch.setattr(database, "_column_names", _column_names)
+    database.init_db()
+    assert set(refused) == {"database is locked"}

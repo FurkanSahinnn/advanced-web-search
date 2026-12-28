@@ -327,6 +327,24 @@ async def test_markers_and_claims_are_cleaned(world):
     assert {c["source_id"] for cl in claims for c in cl["citations"]} <= set(refs)
 
 
+async def test_citations_that_are_not_a_list_do_not_cost_the_report(world, monkeypatch):
+    shapes = [3, "[2][5]", "999", {"n": 4}, None, True, 1.0]
+
+    async def _extract(role, messages, **kw):
+        answer = await world.chat_json(role, messages, **kw)
+        if "claims" in answer:
+            answer["claims"] = [{"text": f"Claim {i}.", "citations": c} for i, c in enumerate(shapes)]
+        return answer
+
+    monkeypatch.setattr(node["synthesizer"], "chat_json", _extract)
+    run_id = start("quick")
+    await run(run_id)
+    refs = json.loads(repositories.get_report(run_id)["ref_ids"])
+    cited = [[refs.index(c["source_id"]) + 1 for c in cl["citations"]]
+             for cl in repositories.get_claims(run_id)]
+    assert cited == [[3], [2, 5], [], [4], [], [], [1]]
+
+
 # --------------------------------------------------------------------------- #
 # Retrieval
 # --------------------------------------------------------------------------- #
@@ -477,6 +495,20 @@ def test_a_quote_must_come_from_the_source():
     check = node["verifier"]._checked_quote
     assert check("“panels lose half  a percent”", pair) == "panels lose half a percent"
     assert check("Panels explode after a year", pair) == pair.passages[0]
+
+
+@pytest.mark.parametrize("text", [
+    "\n\n".join([*(f"Line {i} of a page with many short ones." for i in range(150)), "NEEDLE is here."]),
+    "太阳能电池板的性能取决于许多不同的因素。" * 380 + "NEEDLE",
+    "nospacesatall" * 600 + " NEEDLE",
+    "word " * 1590 + "NEEDLE",
+    "A sentence of some length that goes on. " * 199 + "NEEDLE",
+], ids=["short lines", "no spaces", "one word", "no sentences", "sentences"])
+def test_claims_are_checked_against_all_of_a_source(text):
+    passages = node["verifier"]._passages(text)
+    assert "NEEDLE" in passages[-1]
+    assert max(map(len, passages)) <= node["verifier"]._PASSAGE_CHARS
+    assert "".join("".join(passages).split()) == "".join(text.split())
 
 
 def test_every_claim_gets_a_check_before_any_gets_two():

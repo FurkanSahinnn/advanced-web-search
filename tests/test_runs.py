@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sqlite3
+import threading
+import time
+from contextlib import closing
 
 import pytest
 
+from advanced_web_search.config import get_settings
 from advanced_web_search.db import database, repositories
 from advanced_web_search.graph import builder, runner
 from advanced_web_search.graph.run_manager import EventLog, RunNotFoundError, RunStateError, manager
@@ -660,3 +665,112 @@ def test_follow_up_questions_of_an_interrupted_step_are_removed(new_run):
     assert len(repositories.get_subtopics(pid)) == 3
     repositories.keep_only_subtopics(pid, set(ids[:2]))
     assert [s["id"] for s in repositories.get_subtopics(pid)] == ids[:2]
+
+
+@pytest.mark.parametrize("name", ["planner", "approval", "ranker", "gap_analyzer"])
+async def test_a_crash_between_two_steps_loses_neither(new_run, monkeypatch, tmp_path, name):
+    """The results of a step are stored before the state that says it is over."""
+    run_id = new_run(depth="deep", max_research_rounds=2, gap_min_sources=99)
+    saver = type((await builder.get_compiled_graph()).checkpointer)
+    real = saver.aput
+    crashed = tmp_path / "crashed.db"
+
+    async def _aput(self, config, checkpoint, metadata, new_versions):
+        if name in checkpoint["versions_seen"] and not crashed.exists():
+            await asyncio.sleep(0.05)  # the results come first
+            with closing(sqlite3.connect(crashed)) as copy:
+                with closing(sqlite3.connect(get_settings().db_path)) as now:
+                    now.backup(copy)
+        return await real(self, config, checkpoint, metadata, new_versions)
+
+    monkeypatch.setattr(saver, "aput", _aput)
+    await finish(run_id)
+    await manager.shutdown()
+    await builder.reset()
+    with closing(sqlite3.connect(crashed)) as copy:
+        with closing(sqlite3.connect(get_settings().db_path)) as now:
+            copy.backup(now)
+    assert status(run_id) == "running"
+    subtopics = {s["id"] for s in repositories.get_subtopics(project_of(run_id)["id"])}
+
+    await runner.recover()
+    since = repositories.last_event("run", run_id)["seq"]
+    await runner.resume(run_id)
+    events = await collect(run_id, since)
+    assert status(run_id) == "done"
+    assert repositories.get_report(run_id)["markdown"]
+    steps = [ev["node"] for ev in events if ev["type"] == "node_started"]
+    assert steps[-1] == "finalizer" and steps[0] != name  # it is not done again
+    if name != "planner":  # the moderator after it renumbers them
+        assert subtopics <= {s["id"] for s in repositories.get_subtopics(project_of(run_id)["id"])}
+
+
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+async def test_stopping_a_run_that_stores_its_last_events(new_run, monkeypatch, action):
+    # The run has paused, but its task is still writing that down.
+    run_id = new_run(require_approval=True)
+    real = repositories.append_events
+    storing = threading.Event()
+
+    def _slow(kind, owner_id, frames):
+        if frames[-1]["type"] == "awaiting_approval":
+            storing.set()
+            time.sleep(0.3)
+        return real(kind, owner_id, frames)
+
+    monkeypatch.setattr(repositories, "append_events", _slow)
+    runner.start(run_id)
+    viewer = asyncio.create_task(collect(run_id))
+    await asyncio.to_thread(storing.wait)
+    if action == "cancel":
+        await runner.cancel(run_id)
+    else:
+        await runner.delete_project(project_of(run_id)["id"])
+    assert manager.job("run", run_id) is None
+    events = await asyncio.wait_for(viewer, 5)
+    if action == "cancel":
+        assert events[-1]["data"] == {"status": "cancelled"}
+        assert repositories.last_event("run", run_id)["type"] == "run_finished"
+
+
+async def test_a_step_stopped_before_it_chose_the_next_one_runs_again(new_run, monkeypatch):
+    # langgraph stores the result of such a step together with the error that ended it.
+    run_id = new_run(depth="deep", max_research_rounds=2, gap_min_sources=99)
+    reached, real = asyncio.Event(), node["gap"].chat_json
+
+    async def _wait(*a, **kw):
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(node["gap"], "chat_json", _wait)
+    runner.start(run_id)
+    await reached.wait()
+    await manager.stop("run", run_id, "shutdown")
+    graph = await builder.get_compiled_graph()
+    snap = await graph.aget_state(
+        {"configurable": {"thread_id": repositories.get_run(run_id)["thread_id"]}})
+    assert [t.name for t in snap.tasks if t.error] == ["gap_analyzer"]
+    await graph.checkpointer.aput_writes(
+        snap.config, [("needs_more_research", False)], snap.tasks[0].id)
+
+    monkeypatch.setattr(node["gap"], "chat_json", real)
+    since = repositories.last_event("run", run_id)["seq"]
+    await runner.resume(run_id)
+    steps = [ev["node"] for ev in await collect(run_id, since) if ev["type"] == "node_started"]
+    assert steps[0] == "gap_analyzer" and steps[-1] == "finalizer"
+    assert repositories.get_report(run_id)["markdown"]
+
+
+@pytest.mark.parametrize("reason", ["cancel", "delete", "shutdown"])
+async def test_stopping_a_run_before_its_task_took_a_step(new_run, reason):
+    run_id = new_run()
+    viewer = asyncio.create_task(collect(run_id))
+    runner.start(run_id)
+    job = manager.job("run", run_id)
+    if reason == "cancel":
+        repositories.transition_run(run_id, "cancelled", allowed=("created",))
+    await manager.stop("run", run_id, reason)
+    assert job.task.cancelled() and manager.job("run", run_id) is None
+    events = await asyncio.wait_for(viewer, 5)
+    if reason == "cancel":
+        assert events[-1]["data"] == {"status": "cancelled"}

@@ -41,7 +41,9 @@ class ArxivProvider(SourceProvider):
         }
         if scope and scope.dated:
             first, last = scope.period("")
-            params["search_query"] += f" AND submittedDate:[{first}0000 TO {last}2359]"
+            # In brackets, so that the period applies to every word and not only to the last.
+            params["search_query"] = (
+                f"(all:{query}) AND submittedDate:[{first}0000 TO {last}2359]")
         url = "http://export.arxiv.org/api/query?" + urlencode(params)
         try:
             text = await fetch_text(url)

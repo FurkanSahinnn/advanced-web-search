@@ -72,6 +72,12 @@ def test_roles_pinned_by_the_old_settings_page_are_released_once(client):
     assert overrides(client.get("/api/settings").json()) == pinned
 
 
+def test_the_role_migration_runs_when_the_app_starts(client):
+    # Not in the first run that asks for its model: that is on the event loop, where a
+    # write waits forever for a checkpoint that the same event loop has to commit.
+    assert repositories.get_setting("migration:unpin_roles_v1") is True
+
+
 def test_the_migration_leaves_a_mixed_map_alone(client):
     mixed = dict.fromkeys(AGENT_ROLES, "openai/gpt-4o-mini") | {"verifier": "openai/other"}
     repositories.set_setting("model_map", mixed)

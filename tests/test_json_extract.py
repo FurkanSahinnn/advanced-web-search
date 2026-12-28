@@ -69,6 +69,8 @@ def test_choice_between_several_values():
     "", None, "   ", "no json here", "42", '"text"', "null",
     "[see below]", "{placeholder}",
     '{"a": 1, "b": ',
+    'Based on [1] and [2, 3]: {"claims": [{"text": "a", "n": 1}, {"text": "b',  # not [2, 3]
+    'Based on [1] and [2, 3]: {"claims": [{"text": "a", "n": 1},,]}',
     '```json\n{"a": 1,\n```',
     # A truncated list must not come back as its first or last element.
     '[{"q": "one"}, {"q": "two"}, {"q": "th',

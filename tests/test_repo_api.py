@@ -7,12 +7,16 @@ export, and collections CRUD directly.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
+from advanced_web_search.api import routes_repo
 from advanced_web_search.api.main import create_app
 from advanced_web_search.db import repositories as repo
 from advanced_web_search.graph.repo import runner as repo_runner
+from advanced_web_search.models.schemas import RepoAskRequest
 
 
 @pytest.fixture
@@ -147,3 +151,36 @@ def test_collections_crud(client):
 
     client.delete(f"/api/repo/collections/{cid}")
     assert client.get(f"/api/repo/collections/{cid}").status_code == 404
+
+
+@pytest.fixture
+def asked(client, monkeypatch):
+    """A search with two repos; answers cite the excerpt they are given."""
+    async def _chat(role, messages, **kw):
+        return "It says so [1]."
+
+    monkeypatch.setattr(routes_repo, "chat", _chat)
+    sid = repo.create_repo_search(query="tools", ui_language="en")
+    repo.add_repo_cards(sid, [
+        {"full_name": f"o/{name}", "url": f"https://github.com/o/{name}", "ord": i,
+         "readme_excerpt": f"The {name} tool measures the weather with great care every day."}
+        for i, name in enumerate(("alpha", "beta"))
+    ])
+
+    async def _ask(name):
+        body = RepoAskRequest(question="What does the tool measure?", full_name=f"o/{name}")
+        return await routes_repo.ask_repo(sid, body)
+
+    return _ask
+
+
+async def test_two_first_questions_share_one_run(asked):
+    await asyncio.gather(asked("alpha"), asked("beta"))
+    assert len(repo.list_projects()) == 1
+    assert [(await asked(name)).grounded for name in ("alpha", "beta")] == [True, True]
+
+
+async def test_questions_work_after_their_project_was_deleted(asked):
+    assert (await asked("alpha")).grounded
+    repo.delete_project(repo.list_projects()[0]["id"])
+    assert [(await asked(name)).grounded for name in ("alpha", "beta")] == [True, True]

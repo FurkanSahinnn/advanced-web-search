@@ -122,7 +122,7 @@ class Job:
         self.log = EventLog(driver.kind, owner_id)
         self.publish = self.log.publish
         self.stop_reason: Optional[StopReason] = None
-        self.closed = False  # no further events
+        self.ending = False  # only its last events are left to store
         self.task: asyncio.Task
 
     @property
@@ -164,7 +164,14 @@ class RunManager:
         previous = self._jobs.get(job.key)
         self._jobs[job.key] = job
         job.task = asyncio.create_task(self._work(job, previous), name=f"{driver.kind}-{owner_id}")
+        # Not in _work(): a task that is stopped before its first step never enters it.
+        job.task.add_done_callback(lambda _: self._forget(job))
         return job
+
+    def _forget(self, job: Job) -> None:
+        if self._jobs.get(job.key) is job:
+            del self._jobs[job.key]
+        job.log.notify()
 
     async def _work(self, job: Job, previous: Optional[Job]) -> None:
         try:
@@ -186,11 +193,8 @@ class RunManager:
         except Exception:
             log.exception("%s %s ended unexpectedly", *job.key)
         finally:
+            job.ending = True  # interrupting this would leave the job behind for good
             await job.log.flush()
-            job.closed = True
-            if self._jobs.get(job.key) is job:
-                del self._jobs[job.key]
-            job.log.notify()
 
     async def submit_again(self, driver: Driver, owner_id: int) -> None:
         """Like ``submit``, for a run that had stopped."""
@@ -216,7 +220,7 @@ class RunManager:
 
     @staticmethod
     def _cancel(job: Job, reason: StopReason) -> None:
-        if job.stop_reason is None and not job.closed:
+        if job.stop_reason is None and not job.ending:
             job.stop_reason = reason
             job.task.cancel()
 

@@ -107,7 +107,10 @@ async def test_lookups_are_batched_and_remembered(registers):
     assert len(registers.calls) == 6
     await integrity.look_up(dois[:5])
     assert len(registers.calls) == 6
-    assert await integrity.look_up(["10.1000/a,b"]) == {"10.1000/a,b": rec()}  # would break the filter
+    # These would break the filter, or make a register refuse the whole batch.
+    bad = ["10.1000/a,b", "not-a-doi"]
+    assert await integrity.look_up(bad) == {d: rec() for d in bad}
+    assert len(registers.calls) == 6
 
 
 # --------------------------------------------------------------------------- #

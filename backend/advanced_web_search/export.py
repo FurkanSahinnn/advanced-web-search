@@ -135,7 +135,17 @@ def _cite_key(src: dict, i: int) -> str:
     if not key:
         sid = _s(src.get("id"))
         key = f"aws{sid}" if sid else f"aws{i}"
-    # Disambiguate keys that would otherwise collide across the list.
+    return key
+
+
+def _unique_key(src: dict, i: int, used_keys: set[str]) -> str:
+    """``_cite_key``, told apart from the ones already used in the same list."""
+    key = base = _cite_key(src, i)
+    n = 1
+    while key in used_keys:
+        n += 1
+        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
+    used_keys.add(key)
     return key
 
 
@@ -145,9 +155,8 @@ def _is_article(src: dict) -> bool:
     kind = _s(src.get("kind")).lower()
     if kind in ("academic", "preprint", "journal", "paper", "article"):
         return True
-    if _s(src.get("venue")):
-        return True
-    return False
+    # The "venue" of a web page is the name of its site, not a journal.
+    return kind not in ("web", "code") and bool(_s(src.get("venue")))
 
 
 # --------------------------------------------------------------------------- #
@@ -177,13 +186,7 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
     is_art = _is_article(src)
     etype = "article" if is_art else "misc"
 
-    key = _cite_key(src, i)
-    base = key
-    n = 1
-    while key in used_keys:
-        n += 1
-        key = f"{base}{chr(ord('a') + n - 2)}" if n - 2 < 26 else f"{base}{n}"
-    used_keys.add(key)
+    key = _unique_key(src, i, used_keys)
 
     fields: list[tuple[str, str]] = []
     title = _bib_escape(src.get("title")) or _bib_escape(src.get("canonical_id"))
@@ -274,10 +277,10 @@ def to_ris(sources: list[dict]) -> str:
 # CSL-JSON
 # --------------------------------------------------------------------------- #
 
-def _csl_item(src: dict, i: int) -> dict:
+def _csl_item(src: dict, i: int, used_keys: set[str]) -> dict:
     src = src or {}
     item: dict[str, Any] = {
-        "id": _cite_key(src, i),
+        "id": _unique_key(src, i, used_keys),
         "type": "article-journal" if _is_article(src) else "webpage",
     }
     title = _s(src.get("title")) or _s(src.get("canonical_id"))
@@ -324,7 +327,8 @@ def _csl_item(src: dict, i: int) -> dict:
 def to_csl_json(sources: list[dict]) -> str:
     """Render sources as a CSL-JSON array string."""
     sources = sources or []
-    items = [_csl_item(s, i + 1) for i, s in enumerate(sources)]
+    used: set[str] = set()
+    items = [_csl_item(s, i + 1, used) for i, s in enumerate(sources)]
     return json.dumps(items, ensure_ascii=False, indent=2)
 
 
@@ -500,6 +504,8 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
     """
     refs = report_references(report)
     if not refs:
+        if _s((report or {}).get("ref_ids")) == "[]":
+            return []  # the writer had no usable source, so there is nothing to list
         return list(enumerate(sources or [], 1))
     by_id: dict[Any, dict] = {}
     for s in sources or []:
@@ -512,6 +518,22 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
         if s is not None:
             out.append((n, s))
     return out
+
+
+_MARKERS = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()")
+_NOT_CITED = "metinde alıntılanmadı / not cited in the text"
+
+
+def _uncited(report: Optional[dict]) -> set[int]:
+    """Numbers of the sources that were offered to the writer but not cited.
+
+    They stay in the list with a remark: Markdown viewers count an ordered list
+    themselves, so a gap would shift every number after it. Empty for older reports,
+    whose numbers are only a guess.
+    """
+    text = _s((report or {}).get("markdown"))
+    cited = {int(n) for m in _MARKERS.finditer(text) for n in m.group(1).split(",")}
+    return set(range(1, len(report_references(report)) + 1)) - cited
 
 
 # --------------------------------------------------------------------------- #
@@ -556,8 +578,9 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
     out.append("")
     numbered = _numbered_refs(report, sources)
     if numbered:
+        uncited = _uncited(report)
         for n, s in numbered:
-            out.append(f"{n}. {_reference_markdown(s)}")
+            out.append(f"{n}. {_reference_markdown(s)}" + (f" _({_NOT_CITED})_" if n in uncited else ""))
     else:
         out.append("_—_")
     out.append("")
@@ -810,8 +833,11 @@ def to_html(
     if numbered:
         # `value="n"` pins each entry to its true citation number so the printed
         # list lines up with the inline [n] markers (and survives any skips).
+        uncited = _uncited(report)
         refs = "\n".join(
-            f'<li value="{n}">{_reference_html(s)}</li>' for n, s in numbered
+            f'<li value="{n}">{_reference_html(s)}'
+            + (f" <em>({_NOT_CITED})</em>" if n in uncited else "") + "</li>"
+            for n, s in numbered
         )
         refs_html = f"<ol>{refs}</ol>"
     else:

@@ -221,13 +221,21 @@ async def _advance(job: Job, run: dict, project: dict, meter: CostMeter) -> str:
             if decision is None:
                 return "awaiting_approval"
             inp, decision = Command(resume=decision), None
-        elif not snap.next:
+        elif not snap.tasks:
             return "done"
         elif started:
             raise RuntimeError(f"the graph stopped before {', '.join(snap.next)}")
         else:  # it was interrupted; None means "continue from the checkpoint"
             inp = None
-            await _drop_unsaved_subtopics(project["id"], snap)
+            # A step that was stopped between its result and the choice of the next step
+            # has stored only the former. The graph would take it for finished and end.
+            if failed := [task.id for task in snap.tasks if task.error]:
+                await asyncio.to_thread(repositories.delete_task_writes, run["thread_id"], failed)
+                snap = await graph.aget_state(graph_cfg)
+            # ``next`` lacks a step whose results are stored already: a crash came just
+            # before the state after it was saved. The step is over, so its rows count.
+            if snap.next:
+                await _drop_unsaved_subtopics(project["id"], snap)
         started = True
         await _stream(job, graph, inp, graph_cfg, meter)
 
@@ -399,6 +407,10 @@ async def start_second_opinion(run_id: int, model: Optional[str] = None) -> None
         repositories.begin_second_opinion, run_id, {**new_summary(model), "calls": calls}
     ):
         raise RunStateError("A second opinion on this report is already being prepared.")
+    # A run is "done" a moment before its task has stored its last event. That event must
+    # not come after the ones of the review.
+    if (ending := manager.job("run", run_id)) is not None:
+        await asyncio.wait({ending.task})
     # Before anything else, because it removes the end of the run from the event log:
     # somebody who opens the report from here on has to follow the review.
     depth = load_json(run["config"]).get("depth")

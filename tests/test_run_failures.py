@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import re
 
 import pytest
 
@@ -165,6 +166,42 @@ async def test_a_failed_rewrite_keeps_the_previous_report(fresh_env, monkeypatch
         "run_id": 1, "root_query": "q", "report_languages": ["en"], "report_markdown": "earlier",
     })
     assert set(out) == {"errors", "llm_calls"} and "Too slow" in out["errors"][0]
+
+
+async def test_a_rewrite_without_its_main_language_changes_nothing(start, monkeypatch):
+    real, reports = node["synthesizer"].chat_stream, []
+
+    async def _stream(role, messages, **kw):
+        reports.append(role)
+        if len(reports) > 1:
+            raise HICCUP
+        async for tok in real(role, messages, **kw):
+            yield tok
+
+    async def _judge(role, messages, **kw):
+        text = "\n".join(m["content"] for m in messages)
+        return {"results": [{"id": i, "verdict": "unsupported"}
+                            for i in re.findall(r"^(p\d+)\nCLAIM", text, re.M)]}
+
+    monkeypatch.setattr(node["synthesizer"], "chat_stream", _stream)
+    monkeypatch.setattr(node["verifier"], "chat_json", _judge)
+    run_id = start(languages=("en", "tr"), depth="standard")
+    await run(run_id)
+    assert len(reports) == 2  # written, and one attempt to rewrite it
+    assert [(r["language"], r["ord"]) for r in repositories.get_reports(run_id)] == [("en", 0), ("tr", 1)]
+    assert repositories.get_report(run_id)["language"] == "en"
+    assert repositories.get_claims(run_id)
+
+
+async def test_an_unreadable_list_of_claims_is_mentioned(start, monkeypatch):
+    async def _chat_json(*a, **kw):
+        return None  # not JSON, twice
+
+    monkeypatch.setattr(node["synthesizer"], "chat_json", _chat_json)
+    run_id = start()
+    events = await run(run_id)
+    assert repositories.get_run(run_id)["status"] == "done"
+    assert "could not be checked" in of(events, "llm_warning")[0]["message"]
 
 
 async def test_unexpected_errors_are_stored_without_secrets(start, monkeypatch):
