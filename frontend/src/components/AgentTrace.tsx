@@ -11,10 +11,7 @@ import {
 } from "lucide-react";
 import type { RunCost } from "../lib/sse";
 import type { ResearchEvent, RunOut } from "../lib/types";
-import {
-  formatElapsed,
-  parseServerTime,
-} from "../lib/format";
+import { formatElapsed, parseServerTime } from "../lib/format";
 import { nodeLabel } from "../lib/events";
 import { useLang, type T } from "../lib/i18n";
 import {

@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, Search, Table2 } from "lucide-react";
 import type { SourceCheck } from "../lib/evidence";
 import type { SourceOut } from "../lib/types";
@@ -427,9 +421,7 @@ function FullTable({ sources, citations, checks }: SourceData) {
       <th
         key={col}
         scope="col"
-        aria-sort={
-          active ? (sort.asc ? "ascending" : "descending") : undefined
-        }
+        aria-sort={active ? (sort.asc ? "ascending" : "descending") : undefined}
         className={cn("p-0 font-medium", num ? "text-right" : "text-left")}
       >
         <button
@@ -440,11 +432,7 @@ function FullTable({ sources, citations, checks }: SourceData) {
           className="inline-flex h-10 items-center gap-1 whitespace-nowrap px-2.5 text-[var(--color-muted)] hover:text-[var(--color-fg)] focus-visible:-outline-offset-2"
         >
           {label}
-          <Arrow
-            size={12}
-            aria-hidden
-            className={cn(!active && "invisible")}
-          />
+          <Arrow size={12} aria-hidden className={cn(!active && "invisible")} />
         </button>
       </th>
     );
@@ -484,7 +472,10 @@ function FullTable({ sources, citations, checks }: SourceData) {
                 key={s.id}
                 className="border-b border-[var(--color-border)] align-top"
               >
-                <th scope="row" className="w-[40%] px-2.5 py-2 text-left font-normal">
+                <th
+                  scope="row"
+                  className="w-[40%] px-2.5 py-2 text-left font-normal"
+                >
                   {numbers && (
                     <span className="mr-1 font-semibold text-[var(--color-accent-text)]">
                       [{numbers.join(", ")}]

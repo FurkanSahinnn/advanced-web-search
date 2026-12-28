@@ -89,7 +89,10 @@ export function ReportView({
   return (
     <div
       ref={scroller}
-      className={cn("scrollbar-thin relative h-full overflow-y-auto", className)}
+      className={cn(
+        "scrollbar-thin relative h-full overflow-y-auto",
+        className,
+      )}
     >
       <div className="mx-auto w-full max-w-[44rem] px-4 pb-16 pt-4 sm:px-6">
         {header}
@@ -121,47 +124,43 @@ export function ReportView({
           </div>
         )}
 
-            {report && (
-              <TrustBar
-                report={report}
-                conflicts={conflicts}
-                checking={checking}
+        {report && (
+          <TrustBar report={report} conflicts={conflicts} checking={checking} />
+        )}
+        {opinion && <div className="mt-2">{opinion}</div>}
+        {note && (
+          <p className="mt-3 flex items-center gap-2 text-xs text-[var(--color-muted)]">
+            <Spinner size={13} /> {note}
+          </p>
+        )}
+        {showContents && headings.length > 0 && (
+          <details className="group mt-2 rounded-[var(--radius)] border border-[var(--color-border)]">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3 text-xs font-medium text-[var(--color-fg)] [&::-webkit-details-marker]:hidden">
+              {t("report.contents")}
+              <ChevronDown
+                size={14}
+                className="text-[var(--color-muted)] transition-transform group-open:rotate-180"
+                aria-hidden
               />
-            )}
-            {opinion && <div className="mt-2">{opinion}</div>}
-            {note && (
-              <p className="mt-3 flex items-center gap-2 text-xs text-[var(--color-muted)]">
-                <Spinner size={13} /> {note}
-              </p>
-            )}
-            {showContents && headings.length > 0 && (
-              <details className="group mt-2 rounded-[var(--radius)] border border-[var(--color-border)]">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3 text-xs font-medium text-[var(--color-fg)] [&::-webkit-details-marker]:hidden">
-                  {t("report.contents")}
-                  <ChevronDown
-                    size={14}
-                    className="text-[var(--color-muted)] transition-transform group-open:rotate-180"
-                    aria-hidden
-                  />
-                </summary>
-                <Contents
-                  headings={headings}
-                  onSelect={goToHeading}
-                  className="border-t border-[var(--color-border)] p-1"
-                />
-              </details>
-            )}
-            <article
-              lang={report?.language}
-              dir="auto"
-              className={cn(
-                "report-prose mt-6",
-                streaming && !report && "stream-caret",
-              )}
-            >
-              <MarkdownBlocks blocks={blocks} />
-            </article>
-            {footer && <div className="mt-10">{footer}</div>}
+            </summary>
+            <Contents
+              headings={headings}
+              onSelect={goToHeading}
+              className="border-t border-[var(--color-border)] p-1"
+            />
+          </details>
+        )}
+        <article
+          lang={report?.language}
+          dir="auto"
+          className={cn(
+            "report-prose mt-6",
+            streaming && !report && "stream-caret",
+          )}
+        >
+          <MarkdownBlocks blocks={blocks} />
+        </article>
+        {footer && <div className="mt-10">{footer}</div>}
       </div>
     </div>
   );

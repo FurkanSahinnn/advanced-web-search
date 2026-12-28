@@ -63,7 +63,14 @@ export function ApprovalPanel({
     setNextId((n) => n - 1);
     setRows((rs) => [
       ...rs,
-      { id, parent_id: null, question: "", perspective: null, keep: true, depth: 0 },
+      {
+        id,
+        parent_id: null,
+        question: "",
+        perspective: null,
+        keep: true,
+        depth: 0,
+      },
     ]);
   };
 
@@ -189,22 +196,22 @@ export function ApprovalPanel({
       <div className="border-t border-[var(--color-border)] px-4 py-3">
         {estimate && <div className="mb-3 empty:hidden">{estimate}</div>}
         <div className="flex items-center justify-between gap-3">
-        {error ? (
-          <span
-            role="alert"
-            className="min-w-0 break-words text-xs text-[var(--color-danger)]"
-          >
-            {error}
-          </span>
-        ) : (
-          <span className="text-xs text-[var(--color-muted)]">
-            {t("approval.count", { n: keptCount, total: rows.length })}
-          </span>
-        )}
-        <Button onClick={submit} disabled={submitting || keptCount === 0}>
-          {submitting && <Spinner size={15} className="text-current!" />}
-          {submitting ? t("approval.submitting") : t("approval.submit")}
-        </Button>
+          {error ? (
+            <span
+              role="alert"
+              className="min-w-0 break-words text-xs text-[var(--color-danger)]"
+            >
+              {error}
+            </span>
+          ) : (
+            <span className="text-xs text-[var(--color-muted)]">
+              {t("approval.count", { n: keptCount, total: rows.length })}
+            </span>
+          )}
+          <Button onClick={submit} disabled={submitting || keptCount === 0}>
+            {submitting && <Spinner size={15} className="text-current!" />}
+            {submitting ? t("approval.submitting") : t("approval.submit")}
+          </Button>
         </div>
       </div>
     </div>

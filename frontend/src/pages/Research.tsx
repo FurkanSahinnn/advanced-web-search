@@ -57,7 +57,12 @@ import { StatusBadge } from "../components/StatusBadge";
 import { TerminalLog } from "../components/TerminalLog";
 import { Button, buttonVariants } from "../components/ui/button";
 import { PageSpinner, Spinner } from "../components/ui/spinner";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import {
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+} from "../components/ui/tabs";
 import { ResizeHandle } from "../components/ui/ResizeHandle";
 import { toast } from "../components/ui/toast";
 import { useResizable } from "../lib/useResizable";
@@ -98,14 +103,24 @@ export function Research() {
     () => localStorage.getItem(CONSOLE_KEY) === "1",
   );
 
-  const left = useResizable({ key: "aws.panel.left", initial: 280, min: 200, max: 560 });
+  const left = useResizable({
+    key: "aws.panel.left",
+    initial: 280,
+    min: 200,
+    max: 560,
+  });
   const right = useResizable({
     key: "aws.panel.right",
     initial: window.innerWidth < 1280 ? 320 : 400,
     min: 280,
     max: 820,
   });
-  const consoleH = useResizable({ key: "aws.console.height", initial: 280, min: 120, max: 720 });
+  const consoleH = useResizable({
+    key: "aws.console.height",
+    initial: 280,
+    min: 120,
+    max: 720,
+  });
 
   const load = useCallback(async () => {
     if (!projectId) return;
@@ -136,7 +151,8 @@ export function Research() {
   const status: string =
     stream.status === "idle" ||
     // A second opinion opens the event log of a finished run again.
-    stored === "done" || (!followed && !settled && FINAL.has(stored))
+    stored === "done" ||
+    (!followed && !settled && FINAL.has(stored))
       ? stored
       : stream.status;
 
@@ -268,7 +284,17 @@ export function Research() {
             hasReport: !!report,
             error: run?.error ?? null,
           }),
-    [replayed, stream.events, runId, status, subtopics, sources, detail?.claims, report, run?.error],
+    [
+      replayed,
+      stream.events,
+      runId,
+      status,
+      subtopics,
+      sources,
+      detail?.claims,
+      report,
+      run?.error,
+    ],
   );
   const step = useMemo(
     () => currentStep(buildTrace(events, status)),
@@ -286,8 +312,7 @@ export function Research() {
   const tabs = wide
     ? ["report", "graph", "trail"]
     : ["report", "sources", "trace", "graph"];
-  const tab =
-    pickedTab && tabs.includes(pickedTab) ? pickedTab : autoTab;
+  const tab = pickedTab && tabs.includes(pickedTab) ? pickedTab : autoTab;
   // A plan needs an answer before anything goes on.
   useEffect(() => {
     if (awaitingApproval) setPickedTab(null);
@@ -353,6 +378,12 @@ export function Research() {
   const hasOpinion =
     !!detail?.reports.some((r) => r.second_opinion) ||
     stream.events.some((e) => e.type === "second_opinion_started");
+  // Asked for below the report, it is followed there: moving it to the top would
+  // take the progress out of sight.
+  const [askedBelow, setAskedBelow] = useState<number | null>(null);
+  if (finished && detail && !hasOpinion && askedBelow !== runId)
+    setAskedBelow(runId);
+  const opinionBelow = !hasOpinion || askedBelow === runId;
   const opinion = detail && runId !== null && (
     <SecondOpinion
       detail={detail}
@@ -708,8 +739,8 @@ export function Research() {
                         className="mb-3"
                       />
                     }
-                    opinion={hasOpinion && opinion}
-                    footer={!hasOpinion && opinion}
+                    opinion={!opinionBelow && opinion}
+                    footer={opinionBelow && opinion}
                     showContents={!wide}
                     onActiveHeading={setHeading}
                   />

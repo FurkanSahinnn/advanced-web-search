@@ -42,8 +42,7 @@ export function TrustBar({
         {t("trust.checking")}
       </p>
     );
-  if (!(quality || grounding || consensus || disagreements))
-    return null;
+  if (!(quality || grounding || consensus || disagreements)) return null;
 
   const facts: { key: string; text: string; warn?: boolean }[] = [];
   if (quality)
@@ -158,12 +157,13 @@ export function TrustBar({
                     label={t("quality.coverage")}
                     value={quality.citation_coverage}
                   />
-                  {!quality.embeddings_degraded && (
-                    <MiniBar
-                      label={t("quality.relevance")}
-                      value={quality.answer_relevance}
-                    />
-                  )}
+                  {quality.answer_relevance !== null &&
+                    !quality.embeddings_degraded && (
+                      <MiniBar
+                        label={t("quality.relevance")}
+                        value={quality.answer_relevance}
+                      />
+                    )}
                   <MiniBar
                     label={t("quality.diversity")}
                     value={quality.source_diversity}
