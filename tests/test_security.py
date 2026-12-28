@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import gzip
 import re
 import socket
 import ssl
@@ -596,3 +597,30 @@ async def test_check_link_without_a_response(dns, web):
     assert await http.check_link("http://localhost/") == "dead"
     assert await check_url_alive("http://slow.example.com/") == (True, 0)
     assert await check_url_alive("http://gone.example.com/") == (False, 0)
+
+
+@pytest.mark.parametrize("encoding", ["gzip, gzip", "zstd", "br"])
+async def test_a_page_cannot_expand_to_gigabytes(dns, web, encoding):
+    """2.6 KB of nested gzip took 3 GB of memory: a chunk is unpacked before it is counted."""
+    dns.names["example.com"] = [PUBLIC_IP]
+    body = gzip.compress(gzip.compress(b"a" * 1000))
+    unpacked = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            unpacked.append(True)
+            yield body
+
+    web.handler = lambda request: httpx.Response(
+        200, headers={"content-encoding": encoding}, stream=Body())
+    assert await fetch_text("http://example.com/", retries=1) is None
+    assert await fetch_bytes("http://example.com/", retries=1) is None
+    assert unpacked == []
+    assert web.sent[0].headers["accept-encoding"] == "gzip, deflate"
+
+
+async def test_an_ordinary_compressed_page_is_read(dns, web):
+    dns.names["example.com"] = [PUBLIC_IP]
+    web.handler = lambda request: httpx.Response(
+        200, headers={"content-encoding": "GZIP"}, content=gzip.compress(b"hello"))
+    assert await fetch_text("http://example.com/") == "hello"
