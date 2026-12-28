@@ -9,76 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import time
-from typing import Any, Optional
-from urllib.parse import urlsplit
+from typing import Any, Literal, Optional
 
 import httpx
 
 from ..config import get_settings
+from .ssrf import BlockedURLError, NameResolutionError, PublicOnlyTransport, is_safe_url
 
 _USER_AGENT = "AdvancedWebSearch/0.1 (+https://github.com/; research workbench)"
 _client: httpx.AsyncClient | None = None
+_public_client: httpx.AsyncClient | None = None
 _sem = asyncio.Semaphore(12)
 
-# Hostnames that must never be fetched (SSRF guard). The Verifier and full-text
-# fetch follow arbitrary source URLs, so any URL that resolves to localhost or a
-# private/link-local range is rejected before a request is ever made.
-_BLOCKED_HOSTNAMES = {"localhost", "ip6-localhost", "ip6-loopback"}
+# Caps on what we buffer in memory, counted after decompression.
+_MAX_JSON_BYTES = 32_000_000
+_MAX_TEXT_BYTES = 5_000_000
+_TOTAL_TIMEOUT = 60.0
 
-
-def is_safe_url(url: str) -> bool:
-    """Return True only for public http(s) URLs (SSRF guard).
-
-    Rejects: non-http(s) schemes; literal IPs that are loopback / private /
-    link-local / reserved / unspecified (e.g. 127.x, 10.x, 192.168.x,
-    172.16-31.x, 169.254.x, 0.0.0.0, ::1); and obvious internal hostnames
-    ('localhost', anything ending in '.local'/'.internal', bare hostnames with
-    no dot). Best-effort and conservative: anything we cannot confidently
-    classify as public is treated as unsafe.
-    """
-    try:
-        parts = urlsplit((url or "").strip())
-    except Exception:
-        return False
-
-    if parts.scheme.lower() not in ("http", "https"):
-        return False
-
-    host = (parts.hostname or "").strip().lower()
-    if not host:
-        return False
-
-    if host in _BLOCKED_HOSTNAMES:
-        return False
-    if host.endswith(".local") or host.endswith(".internal") or host.endswith(".localhost"):
-        return False
-
-    # Literal IP? Block any non-global address.
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        ip = None
-    if ip is not None:
-        if (
-            ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            return False
-        return True
-
-    # Hostname (not a literal IP). Block bare single-label names (no dot), which
-    # are intranet-style names that can resolve to internal hosts.
-    if "." not in host:
-        return False
-
-    return True
+LinkState = Literal["alive", "dead", "unknown"]
 
 
 def _contact() -> str:
@@ -90,6 +40,11 @@ def user_agent() -> str:
 
 
 async def get_client() -> httpx.AsyncClient:
+    """Client for endpoints WE configure: provider APIs, Ollama, SearXNG.
+
+    It may talk to localhost and private addresses. Anything that comes out of a
+    search result or a page must go through :func:`get_public_client`.
+    """
     global _client
     if _client is None or _client.is_closed:
         _client = httpx.AsyncClient(
@@ -101,11 +56,51 @@ async def get_client() -> httpx.AsyncClient:
     return _client
 
 
+async def get_public_client() -> httpx.AsyncClient:
+    """Client for untrusted URLs: public addresses only, on every redirect hop."""
+    global _public_client
+    if _public_client is None or _public_client.is_closed:
+        _public_client = httpx.AsyncClient(
+            headers={"User-Agent": user_agent()},
+            timeout=httpx.Timeout(25.0, connect=10.0),
+            follow_redirects=True,
+            max_redirects=10,
+            transport=PublicOnlyTransport(),
+            trust_env=False,  # the transport handles proxies itself
+        )
+    return _public_client
+
+
 async def close_client() -> None:
-    global _client
-    if _client is not None and not _client.is_closed:
-        await _client.aclose()
-    _client = None
+    global _client, _public_client
+    clients = (_client, _public_client)
+    _client = _public_client = None
+    for client in clients:
+        if client is not None and not client.is_closed:
+            await client.aclose()
+
+
+async def _read_capped(
+    resp: httpx.Response,
+    max_bytes: int,
+    *,
+    truncate: bool = False,
+    total_timeout: float = _TOTAL_TIMEOUT,
+) -> Optional[bytes]:
+    """Read a streamed body. Past ``max_bytes``: cut it if ``truncate``, else None.
+
+    ``total_timeout`` is a WALL-CLOCK cap: httpx's read timeout is per chunk, so
+    a server that drips bytes could otherwise hold the connection open for ever.
+    """
+    buf = bytearray()
+    start = time.monotonic()
+    async for chunk in resp.aiter_bytes():
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            return bytes(buf[:max_bytes]) if truncate else None
+        if time.monotonic() - start > total_timeout:
+            return None
+    return bytes(buf)
 
 
 def _cache_file(key: str):
@@ -134,12 +129,12 @@ async def fetch_json(
     delay = 1.0
     for attempt in range(retries):
         try:
-            async with _sem:
-                resp = await client.get(url, params=params, headers=headers)
-            if resp.status_code == 429 or resp.status_code >= 500:
-                raise httpx.HTTPStatusError("retryable", request=resp.request, response=resp)
-            resp.raise_for_status()
-            data = resp.json()
+            async with _sem, client.stream("GET", url, params=params, headers=headers) as resp:
+                resp.raise_for_status()
+                body = await _read_capped(resp, _MAX_JSON_BYTES)
+            if body is None:
+                return None
+            data = json.loads(body)
             try:
                 cf.write_text(json.dumps(data), encoding="utf-8")
             except Exception:
@@ -187,10 +182,10 @@ async def fetch_json_meta(
     hdrs: dict = {}
     for attempt in range(retries):
         try:
-            async with _sem:
-                resp = await client.get(url, params=params, headers=headers)
-            status = resp.status_code
-            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            async with _sem, client.stream("GET", url, params=params, headers=headers) as resp:
+                status = resp.status_code
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                body = await _read_capped(resp, _MAX_JSON_BYTES) if status < 400 else b""
             if status == 429 or status >= 500:
                 if attempt == retries - 1:
                     return None, status, hdrs
@@ -200,7 +195,9 @@ async def fetch_json_meta(
             if status >= 400:
                 # Hard client error (403 exhausted / 404 / 422) — don't retry.
                 return None, status, hdrs
-            data = resp.json()
+            if body is None:
+                return None, status, hdrs
+            data = json.loads(body)
             try:
                 cf.write_text(json.dumps(data), encoding="utf-8")
             except Exception:
@@ -220,18 +217,25 @@ async def fetch_text(
     headers: Optional[dict] = None,
     retries: int = 2,
     timeout: float = 25.0,
+    max_bytes: int = _MAX_TEXT_BYTES,
 ) -> Optional[str]:
-    """GET raw text/HTML. Returns None on failure (used by the verifier + full-text extraction)."""
+    """GET raw text/HTML. Returns None on failure (used by the verifier + full-text extraction).
+
+    Only public addresses are fetched. A body over ``max_bytes`` is cut there.
+    """
     if not is_safe_url(url):
         return None
-    client = await get_client()
+    client = await get_public_client()
     delay = 1.0
     for attempt in range(retries):
         try:
-            async with _sem:
-                resp = await client.get(url, headers=headers, timeout=timeout)
-            resp.raise_for_status()
-            return resp.text
+            async with _sem, client.stream("GET", url, headers=headers, timeout=timeout) as resp:
+                resp.raise_for_status()
+                body = await _read_capped(resp, max_bytes, truncate=True)
+                encoding = resp.encoding or "utf-8"
+            return None if body is None else body.decode(encoding, errors="replace")
+        except BlockedURLError:
+            return None
         except Exception:
             if attempt == retries - 1:
                 return None
@@ -246,37 +250,24 @@ async def fetch_bytes(
     headers: Optional[dict] = None,
     retries: int = 2,
     max_bytes: int = 8_000_000,
-    total_timeout: float = 60.0,
+    total_timeout: float = _TOTAL_TIMEOUT,
 ) -> Optional[bytes]:
     """GET raw binary content (e.g. a PDF), capped at ``max_bytes``.
 
-    Streams the response so we stop reading once the cap is exceeded, mirroring
-    the shared client/semaphore usage of the other fetchers. Returns None on
-    any failure (network, status, oversize). Never raises.
-
-    ``total_timeout`` is a WALL-CLOCK cap on the streaming read: httpx's 25s is a
-    per-read (per-chunk) timeout, so a slow-drip server emitting a trickle just
-    inside each window can hold the connection open far longer. We abort once the
-    total elapsed download time exceeds ``total_timeout`` (slowloris guard).
+    Only public addresses are fetched. Returns None on any failure (network,
+    status, oversize, or more than ``total_timeout`` seconds). Never raises.
     """
     if not is_safe_url(url):
         return None
-    client = await get_client()
+    client = await get_public_client()
     delay = 1.0
     for attempt in range(retries):
         try:
-            async with _sem:
-                async with client.stream("GET", url, headers=headers) as resp:
-                    resp.raise_for_status()
-                    buf = bytearray()
-                    start = time.monotonic()
-                    async for chunk in resp.aiter_bytes():
-                        buf.extend(chunk)
-                        if len(buf) > max_bytes:
-                            return None
-                        if time.monotonic() - start > total_timeout:
-                            return None
-                    return bytes(buf)
+            async with _sem, client.stream("GET", url, headers=headers) as resp:
+                resp.raise_for_status()
+                return await _read_capped(resp, max_bytes, total_timeout=total_timeout)
+        except BlockedURLError:
+            return None
         except Exception:
             if attempt == retries - 1:
                 return None
@@ -285,17 +276,43 @@ async def fetch_bytes(
     return None
 
 
-async def check_url_alive(url: str) -> tuple[bool, int]:
-    """HEAD (falling back to GET) a URL; return (alive, status_code). Used by the Verifier."""
+async def _probe_link(url: str) -> tuple[LinkState, int]:
     if not is_safe_url(url):
-        return (False, 0)
-    client = await get_client()
-    try:
-        async with _sem:
-            resp = await client.head(url, timeout=12.0)
-        if resp.status_code >= 400 or resp.status_code == 405:
-            async with _sem:
-                resp = await client.get(url, timeout=15.0)
-        return (resp.status_code < 400, resp.status_code)
-    except Exception:
-        return (False, 0)
+        return ("dead", 0)
+    client = await get_public_client()
+    status = 0
+    # GET confirms whatever HEAD did not: many servers reject or mishandle HEAD.
+    for method, timeout in (("HEAD", 12.0), ("GET", 15.0)):
+        try:
+            async with _sem, client.stream(method, url, timeout=timeout) as resp:
+                status = resp.status_code
+        except NameResolutionError as exc:
+            return ("dead" if exc.permanent else "unknown", 0)
+        except (BlockedURLError, httpx.TimeoutException):
+            return ("unknown", 0)
+        except Exception:
+            status = 0
+            continue
+        if status < 400:
+            return ("alive", status)
+    return ("dead" if status in (404, 410) else "unknown", status)
+
+
+async def check_link(url: str) -> LinkState:
+    """Is a cited link alive? Never raises.
+
+    "dead" needs evidence: 404/410, a name that does not exist, or a URL no
+    reader could open (not http(s), or an internal host). Login walls, bot
+    blocks, rate limits, server errors and timeouts say nothing about whether
+    the page exists, so they are "unknown".
+    """
+    return (await _probe_link(url))[0]
+
+
+async def check_url_alive(url: str) -> tuple[bool, int]:
+    """Return (not known to be dead, status_code or 0). Used by the Verifier.
+
+    Prefer :func:`check_link`, which keeps "unknown" apart from "alive".
+    """
+    state, status = await _probe_link(url)
+    return (state != "dead", status)
