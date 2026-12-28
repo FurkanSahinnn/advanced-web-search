@@ -20,20 +20,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-try:
-    from dotenv import load_dotenv
+from . import paths
 
-    # Load .env into the PROCESS environment so os.getenv(...) (provider-key
-    # detection here + in the source connectors) AND litellm (which reads
-    # os.environ for ANTHROPIC_API_KEY etc.) actually see keys placed in .env.
-    # pydantic-settings only maps .env into Settings fields, NOT into os.environ.
-    load_dotenv()  # nearest .env (current working dir / parents)
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)  # repo-root .env
-except Exception:  # pragma: no cover - dotenv always present via pydantic-settings
-    pass
+# Before Settings and before any provider-key lookup reads os.environ.
+paths.load_env_files()
 
 # Agent roles that can each be assigned their own model.
 #   planner/moderator/synthesizer/verifier -> the research graph.
@@ -287,8 +280,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="AWSEARCH_",
-        env_file=".env",
-        env_file_encoding="utf-8",
+        # `.env` files are already in os.environ, see paths.load_env_files().
         extra="ignore",
     )
 
@@ -298,7 +290,7 @@ class Settings(BaseSettings):
     log_level: str = "info"
 
     # --- storage ---
-    data_dir: Path = Field(default=Path("./data"))
+    data_dir: Path = Field(default_factory=paths.default_data_dir)
 
     # --- local inference ---
     use_local_llm: bool = True  # when False: never probe/fall back to Ollama (cloud-only)
@@ -349,6 +341,12 @@ class Settings(BaseSettings):
     contact_email: str | None = None
     searxng_url: str | None = None
 
+    @field_validator("data_dir", mode="before")
+    @classmethod
+    def _blank_data_dir_is_unset(cls, value):
+        # `AWSEARCH_DATA_DIR=` would otherwise mean the current directory.
+        return value or paths.default_data_dir()
+
     # ----- derived paths -----
     @property
     def data_path(self) -> Path:
@@ -358,10 +356,7 @@ class Settings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
-        # Filename intentionally kept as the legacy "lumina.db" so existing
-        # local databases survive the project rename without an explicit
-        # migration. It is an internal data file, never shown in the UI.
-        return self.data_path / "lumina.db"
+        return self.data_path / paths.DB_FILENAME
 
     @property
     def model_cache_path(self) -> Path:
