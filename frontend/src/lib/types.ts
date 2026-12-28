@@ -120,7 +120,7 @@ export interface ReportQuality {
   groundedness: number;
   citation_precision: number;
   citation_coverage: number;
-  answer_relevance: number;
+  answer_relevance: number | null;
   source_diversity: number;
   reranker_degraded: boolean;
   // answer_relevance could not be computed (no embedder); the UI shows it as N/A

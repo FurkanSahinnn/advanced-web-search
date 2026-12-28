@@ -128,7 +128,7 @@ async def _quality_scorecard(
       reranker_degraded   whether the dominant relevance signal collapsed
       embeddings_degraded answer_relevance couldn't be computed (no embedder);
                           it is then excluded from `overall`, not counted as 0
-    Never raises; missing inputs degrade a metric to 0.
+    Never raises; missing inputs degrade a metric to 0, except answer_relevance (None).
     """
     kept_ids = {s.get("id") for s in ranked_sources if s.get("id") is not None}
     cited_ids: set = set()
@@ -159,14 +159,14 @@ async def _quality_scorecard(
     except Exception:
         qv, rv = [], []
     embeddings_degraded = not (qv and rv)
-    relevance = 0.0 if embeddings_degraded else round(max(0.0, min(1.0, _cosine(qv, rv))), 4)
+    relevance = None if embeddings_degraded else round(max(0.0, min(1.0, _cosine(qv, rv))), 4)
 
     groundedness = round(grounded_share, 4) if grounded_share is not None else 0.0
     # Answer relevance can't be measured without an embedder; EXCLUDE it from the
     # mean rather than averaging in a false 0 that would unfairly drag `overall`
     # down on a no-embeddings machine (the UI shows it as N/A instead).
     metrics = [groundedness, precision, coverage, diversity]
-    if not embeddings_degraded:
+    if relevance is not None:
         metrics.append(relevance)
     overall = round(sum(metrics) / len(metrics), 4)
     if reranker_degraded:
@@ -559,11 +559,12 @@ async def verifier(state: dict) -> dict:
         )
         await asyncio.to_thread(repositories.update_report_quality, run_id, scorecard)
         emit("report_quality", run_id, node="verifier", quality=scorecard)
+        relevance = scorecard["answer_relevance"]
         emit("log", run_id, node="verifier",
              message=f"quality: overall {int(scorecard['overall'] * 100)}% "
                      f"(precision {int(scorecard['citation_precision'] * 100)}%, "
                      f"coverage {int(scorecard['citation_coverage'] * 100)}%, "
-                     f"relevance {int(scorecard['answer_relevance'] * 100)}%)")
+                     f"relevance {'not measured' if relevance is None else f'{int(relevance * 100)}%'})")
     except Exception as exc:
         errors.append(f"verifier: quality scorecard failed: {exc}")
 
