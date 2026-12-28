@@ -1,20 +1,19 @@
-# Advanced Web Search — auto-updating install (NO source code, NO building).
-#
-# For people who just want to RUN the app and always stay up to date. It pulls a
-# prebuilt image from GitHub Container Registry and a small "Watchtower" helper
-# keeps it updated automatically whenever a new version is published.
+# Advanced Web Search — run the prebuilt image (NO source code, NO building).
 #
 #   1) Put THIS file in an empty folder. (Optional: a `.env` next to it with API keys.)
-#   2) Run once:   docker compose -f docker-compose.user.yml up -d
+#   2) Start:      docker compose -f docker-compose.user.yml up -d
 #   3) Open:       http://localhost:8787
 #
-# That's it. When the maintainer publishes an update, Watchtower pulls it and
-# restarts the app on its own — your data (the `aws-data` volume) and your `.env`
-# are never touched, and the database upgrades itself on startup.
+# To update to the newest release:
+#   docker compose -f docker-compose.user.yml pull && docker compose -f docker-compose.user.yml up -d
+# (Named the file docker-compose.yml? Then `docker compose pull && docker compose up -d`.)
+# Your data (the `aws-data` volume) and your `.env` are kept, and the database
+# upgrades itself on startup.
 #
-# To update immediately instead of waiting:  docker compose -f docker-compose.user.yml pull && \
-#   docker compose -f docker-compose.user.yml up -d
 # To stop:  docker compose -f docker-compose.user.yml down   (named volumes are kept)
+#
+# Coming from a version of this file with a "watchtower" service? Remove its
+# container once with:  docker compose -f docker-compose.user.yml up -d --remove-orphans
 
 services:
   app:
@@ -36,26 +35,12 @@ services:
       # Persists the SQLite db + model cache + HTTP cache across updates.
       - aws-data:/data
     restart: unless-stopped
-    labels:
-      # Only containers with this label are auto-updated by Watchtower below.
-      com.centurylinklabs.watchtower.enable: "true"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8787/api/health"]
       interval: 30s
       timeout: 5s
       retries: 5
       start_period: 60s
-
-  # Polls GHCR and, when a newer image is published, pulls it and recreates the
-  # app container — fully hands-off auto-update. It only touches containers
-  # labelled above (--label-enable), and removes the old image (--cleanup).
-  watchtower:
-    image: containrrr/watchtower:latest
-    container_name: advanced-web-search-watchtower
-    restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: --label-enable --cleanup --interval 3600 # check hourly; tune as you like
 
 volumes:
   aws-data:

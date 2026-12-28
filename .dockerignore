@@ -4,14 +4,11 @@
 # --- VCS ---
 .git
 .gitignore
+.gitattributes
+.github
 
 # --- Node / frontend deps (reinstalled inside the build stage) ---
 **/node_modules
-
-# pnpm-workspace.yaml carries pnpm-10/11-only config (onlyBuiltDependencies, etc.)
-# with no `packages:` field; the single-project container build (pnpm 9) doesn't
-# need it and pnpm 9 would reject the missing `packages:` field. Keep it out.
-frontend/pnpm-workspace.yaml
 
 # --- Python caches / local envs ---
 **/__pycache__
@@ -63,4 +60,4 @@ Thumbs.db
 # --- Don't recurse into the Docker artifacts themselves ---
 Dockerfile
 .dockerignore
-docker-compose.yml
+docker-compose*.yml
