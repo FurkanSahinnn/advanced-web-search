@@ -228,3 +228,15 @@ async def test_other_llm_failures_degrade_but_are_shown(repo_seams, monkeypatch)
     assert repo.get_repo_search(sid)["status"] == "done"
     warnings = [f for f in frames if f["type"] == "llm_warning"]
     assert [w["data"]["message"] for w in warnings] == ["Too slow."]
+
+
+@pytest.mark.parametrize("queries", [3, True, {"a": 1}, None, []])
+async def test_a_plan_without_usable_queries_searches_for_the_request(repo_seams, monkeypatch, queries):
+    async def _chat_json(role, messages, **kw):
+        return {**await _fake_repo_chat_json(role, messages), "queries": queries}
+
+    monkeypatch.setattr(planner_node, "chat_json", _chat_json)
+    sid = repo.create_repo_search(query="observability", ui_language="en")
+    await _drain(sid)
+    detail = repo.get_repo_search(sid)
+    assert detail["status"] == "done" and detail["cards"]

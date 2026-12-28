@@ -36,6 +36,8 @@ def _coerce_plan(raw: Any) -> dict:
     queries = raw.get("queries") or raw.get("keywords") or raw.get("variants") or []
     if isinstance(queries, str):
         queries = [queries]
+    if not isinstance(queries, list):
+        queries = []
     out_q = [str(q).strip() for q in queries if isinstance(q, (str, int)) and str(q).strip()]
     return {"intent": intent, "queries": out_q}
 
