@@ -7,10 +7,10 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
-from .. import __version__, version_check
+from .. import __version__, mcp_clients, mcp_server, version_check
 from ..config import MAX_REPORT_LANGUAGES
 from ..graph.estimate import estimate
-from ..models.schemas import SearchDepth, UsageEstimate, VersionCheck, VersionInfo
+from ..models.schemas import McpInfo, SearchDepth, UsageEstimate, VersionCheck, VersionInfo
 
 router = APIRouter(tags=["app"])
 
@@ -24,6 +24,13 @@ async def get_estimate(
 ) -> UsageEstimate:
     """For a new run; with ``run_id``, for what is left of that run."""
     return await asyncio.to_thread(estimate, depth, languages, second_opinion, run_id)
+
+
+@router.get("/settings/mcp", response_model=McpInfo)
+async def get_mcp() -> McpInfo:
+    """How to add this app to Claude Code, Codex and OpenCode as an MCP server."""
+    major = await mcp_clients.opencode_major()
+    return McpInfo(**await asyncio.to_thread(mcp_clients.info, major), tools=mcp_server.describe_tools())
 
 
 @router.get("/version", response_model=VersionInfo)

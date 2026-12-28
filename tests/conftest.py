@@ -102,6 +102,14 @@ def no_network():
 
 
 @pytest.fixture(autouse=True)
+def no_real_user_dir(monkeypatch):
+    """`serve` leaves its address in the per-user data folder."""
+    from advanced_web_search import paths
+
+    monkeypatch.setattr(paths, "user_data_dir", lambda *a, **kw: str(_SESSION_ROOT / "user"))
+
+
+@pytest.fixture(autouse=True)
 def no_real_clis(monkeypatch):
     """A developer's own claude/codex/opencode must never be found, let alone asked."""
     from advanced_web_search.llm.agent_cli import discovery, status

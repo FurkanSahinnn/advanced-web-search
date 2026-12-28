@@ -379,6 +379,26 @@ class VersionCheck(VersionInfo):
     error: Optional[str] = None
 
 
+class McpClientInfo(BaseModel):
+    id: Literal["claude", "codex", "opencode"]
+    label: str
+    command: Optional[str] = None           # adds the server, for the user's shell
+    config_snippet: Optional[str] = None    # the same as text for the settings file
+    config_path_hint: Optional[str] = None
+
+
+class McpTool(BaseModel):
+    name: str
+    description: str
+
+
+class McpInfo(BaseModel):
+    available: bool
+    reason: Optional[str] = None
+    clients: list[McpClientInfo]
+    tools: list[McpTool]
+
+
 class RunQueryOut(BaseModel):
     """One search query issued during the run (the research trail)."""
     id: int
@@ -392,6 +412,73 @@ class RunQueryOut(BaseModel):
 # --------------------------------------------------------------------------- #
 # Ask-the-Report (grounded follow-up Q&A)
 # --------------------------------------------------------------------------- #
+
+class SearchRequest(BaseModel):
+    """A search without a research run."""
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=10, ge=1, le=50)
+    scope: Optional[ResearchScope] = None
+    language: Optional[str] = Field(default=None, max_length=10)
+
+
+class SearchHit(BaseModel):
+    title: str
+    url: str
+    kind: str
+    provider: str
+    authors: list[str] = Field(default_factory=list)
+    venue: Optional[str] = None
+    published_date: Optional[str] = None
+    doi: Optional[str] = None
+    cited_by_count: Optional[int] = None
+    is_oa: bool = False
+    snippet: str = ""
+    evidence_type: str = "unknown"
+    match_score: int = 0
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
+
+
+class SearchResults(BaseModel):
+    total: int  # hits before ``limit``
+    ranking: Literal["model", "words"]
+    results: list[SearchHit]
+
+
+class LibraryRun(BaseModel):
+    run_id: int
+    project_id: int
+    question: str
+    status: str
+    started_at: str
+    finished_at: Optional[str] = None
+    has_report: bool = False
+
+
+class LibraryHit(BaseModel):
+    """A passage of a stored source (``source_id``) or of a report (without one)."""
+    run_id: int
+    question: str
+    text: str
+    source_id: Optional[int] = None
+    title: Optional[str] = None
+    url: Optional[str] = None
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
+
+
+class RunProgress(BaseModel):
+    run_id: int
+    question: str
+    status: str
+    step: Optional[str] = None  # the part of the pipeline that worked last
+    round: int = 0
+    sources_found: int = 0
+    sources_kept: int = 0
+    report_languages: list[str] = Field(default_factory=list)  # finished reports
+    pause_reason: Optional[str] = None
+    pause_message: Optional[str] = None
+    resume_at: Optional[str] = None
+    error: Optional[str] = None
+
 
 class AskRequest(BaseModel):
     """A follow-up question answered ONLY from a run's gathered sources."""

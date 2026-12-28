@@ -170,6 +170,36 @@ def get_run(run_id: int) -> Optional[dict]:
     return _row(get_conn().execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
 
 
+def list_library_runs(limit: int, offset: int) -> list[dict]:
+    """The latest run of every project with its question, newest first."""
+    return _rows(get_conn().execute(
+        """SELECT r.id AS run_id, r.project_id, p.root_query AS question, r.status,
+                  r.started_at, r.finished_at,
+                  EXISTS(SELECT 1 FROM reports WHERE run_id=r.id) AS has_report
+           FROM runs r JOIN projects p ON p.id=r.project_id
+           WHERE r.id=(SELECT MAX(id) FROM runs WHERE project_id=p.id)
+           ORDER BY r.id DESC LIMIT ? OFFSET ?""", (limit, offset),
+    ).fetchall())
+
+
+def run_progress(run_id: int) -> Optional[dict]:
+    """How far a run is, from what it has stored so far."""
+    row = _row(get_conn().execute(
+        """SELECT r.id AS run_id, p.root_query AS question, r.status, r.pause_reason,
+                  r.pause_message, r.resume_at, r.error,
+                  (SELECT json_extract(payload,'$.node') FROM run_events
+                   WHERE run_id=r.id AND type='node_started' ORDER BY seq DESC LIMIT 1) AS step,
+                  (SELECT COALESCE(MAX(round), 0) FROM run_queries WHERE run_id=r.id) AS round,
+                  (SELECT COUNT(*) FROM sources WHERE run_id=r.id) AS sources_found,
+                  (SELECT COUNT(*) FROM sources s JOIN source_scores c ON c.source_id=s.id
+                   WHERE s.run_id=r.id AND c.kept=1) AS sources_kept
+           FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?""", (run_id,),
+    ).fetchone())
+    if row:
+        row["report_languages"] = [r["language"] for r in get_reports(run_id)]
+    return row
+
+
 def finished_runs(depth: str, languages: int, limit: int) -> list[dict]:
     """The latest finished runs of this depth and number of report languages."""
     return _rows(get_conn().execute(

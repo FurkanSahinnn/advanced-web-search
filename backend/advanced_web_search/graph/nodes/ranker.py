@@ -13,18 +13,13 @@ from typing import Any
 
 from ...db import repositories
 from ...embeddings import reranker
-from ...scoring.ranker import score_sources
+from ...scoring.ranker import penalize, score_sources
 from ...sources import integrity
 from ...sources.scope import Scope
 from ..events import emit
 from ..run_manager import load_json
 from .common import ensure_models, traced
 
-# What a notice does to a source's score. The source stays in the list, at the end of it:
-# dropping it silently would hide from the reader that it exists and was retracted.
-_INTEGRITY_FACTOR = {"retracted": 0.25, "concern": 0.6}
-# The user asked for a period and nobody knows whether this source belongs to it.
-_UNDATED_FACTOR = 0.8
 # DOIs looked up per pass, best sources first.
 _MAX_LOOKUPS = 80
 
@@ -64,18 +59,6 @@ async def _check_integrity(run_id: int, kept: list[dict]) -> None:
         emit("log", run_id, node="ranker",
              message=f"checked {sum(1 for r in found.values() if r['checked'])} of {len(wanted)} "
                      f"DOIs for retractions; {len(flagged)} kept source(s) have a notice")
-
-
-def _penalize(breakdown: dict, status: str | None, undated: bool) -> None:
-    factor = _INTEGRITY_FACTOR.get(status or "", 1.0) * (_UNDATED_FACTOR if undated else 1.0)
-    if factor == 1.0:
-        return
-    breakdown["final_score"] = round(float(breakdown.get("final_score") or 0) * factor, 4)
-    breakdown["match_score"] = round(breakdown["final_score"] * 100)
-    notes = {"integrity": status, "date": "unknown" if undated else None}
-    breakdown["detail"] = {
-        **(breakdown.get("detail") or {}), **{k: v for k, v in notes.items() if v},
-    }
 
 
 def _dedup_by_id(cands: list[dict]) -> list[dict]:
@@ -202,14 +185,14 @@ async def ranker(state: dict) -> dict:
     dated = Scope.of(state.get("scope")).dated
     undated = {i for i, c in by_id.items() if dated and not c.get("published_date")}
     for s in kept_list:
-        _penalize(s, integrity.status_of(s.get("integrity")), s["id"] in undated)
+        penalize(s, integrity.status_of(s.get("integrity")), s["id"] in undated)
     kept_list.sort(key=lambda s: integrity.status_of(s.get("integrity")) == "retracted")
 
     for _, r in scored:
         source_id = r.get("source_id")
         breakdown = r.get("breakdown") or {}
         rec = notices.get(source_id)
-        _penalize(breakdown, integrity.status_of(rec), source_id in undated)
+        penalize(breakdown, integrity.status_of(rec), source_id in undated)
         if source_id is not None:
             try:
                 await asyncio.to_thread(repositories.upsert_score, source_id, breakdown)
