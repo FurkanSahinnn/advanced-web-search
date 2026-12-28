@@ -6,6 +6,8 @@ import asyncio
 import importlib
 import json
 import sqlite3
+import threading
+import time
 from contextlib import closing
 
 import pytest
@@ -701,3 +703,31 @@ async def test_a_crash_between_two_steps_loses_neither(new_run, monkeypatch, tmp
     assert steps[-1] == "finalizer" and steps[0] != name  # it is not done again
     if name != "planner":  # the moderator after it renumbers them
         assert subtopics <= {s["id"] for s in repositories.get_subtopics(project_of(run_id)["id"])}
+
+
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+async def test_stopping_a_run_that_stores_its_last_events(new_run, monkeypatch, action):
+    # The run has paused, but its task is still writing that down.
+    run_id = new_run(require_approval=True)
+    real = repositories.append_events
+    storing = threading.Event()
+
+    def _slow(kind, owner_id, frames):
+        if frames[-1]["type"] == "awaiting_approval":
+            storing.set()
+            time.sleep(0.3)
+        return real(kind, owner_id, frames)
+
+    monkeypatch.setattr(repositories, "append_events", _slow)
+    runner.start(run_id)
+    viewer = asyncio.create_task(collect(run_id))
+    await asyncio.to_thread(storing.wait)
+    if action == "cancel":
+        await runner.cancel(run_id)
+    else:
+        await runner.delete_project(project_of(run_id)["id"])
+    assert manager.job("run", run_id) is None
+    events = await asyncio.wait_for(viewer, 5)
+    if action == "cancel":
+        assert events[-1]["data"] == {"status": "cancelled"}
+        assert repositories.last_event("run", run_id)["type"] == "run_finished"

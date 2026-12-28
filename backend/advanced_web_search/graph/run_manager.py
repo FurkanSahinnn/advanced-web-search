@@ -122,7 +122,7 @@ class Job:
         self.log = EventLog(driver.kind, owner_id)
         self.publish = self.log.publish
         self.stop_reason: Optional[StopReason] = None
-        self.closed = False  # no further events
+        self.ending = False  # only its last events are left to store
         self.task: asyncio.Task
 
     @property
@@ -186,8 +186,8 @@ class RunManager:
         except Exception:
             log.exception("%s %s ended unexpectedly", *job.key)
         finally:
+            job.ending = True  # interrupting this would leave the job behind for good
             await job.log.flush()
-            job.closed = True
             if self._jobs.get(job.key) is job:
                 del self._jobs[job.key]
             job.log.notify()
@@ -216,7 +216,7 @@ class RunManager:
 
     @staticmethod
     def _cancel(job: Job, reason: StopReason) -> None:
-        if job.stop_reason is None and not job.closed:
+        if job.stop_reason is None and not job.ending:
             job.stop_reason = reason
             job.task.cancel()
 
