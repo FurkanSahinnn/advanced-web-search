@@ -11,6 +11,7 @@ import time
 from contextlib import closing
 
 import pytest
+from langgraph.pregel import Pregel
 
 from advanced_web_search.config import get_settings
 from advanced_web_search.db import database, repositories
@@ -675,11 +676,21 @@ async def test_a_crash_between_two_steps_loses_neither(new_run, monkeypatch, tmp
     real = saver.aput
     crashed = tmp_path / "crashed.db"
 
+    # States are normally saved while the next steps already run. On a slow disk the run
+    # could be over before the copy is made, so here every step waits for the state.
+    stream = Pregel.astream
+    monkeypatch.setattr(Pregel, "astream", lambda *a, **kw: stream(*a, **{**kw, "durability": "sync"}))
+
     async def _aput(self, config, checkpoint, metadata, new_versions):
         if name in checkpoint["versions_seen"] and not crashed.exists():
-            await asyncio.sleep(0.05)  # the results come first
-            with closing(sqlite3.connect(crashed)) as copy:
-                with closing(sqlite3.connect(get_settings().db_path)) as now:
+            with closing(sqlite3.connect(get_settings().db_path)) as now:
+                async with asyncio.timeout(20):
+                    while not now.execute(  # the results of the step; not an interrupt
+                        "SELECT 1 FROM writes WHERE checkpoint_id=? AND channel NOT LIKE '\\_\\_%' ESCAPE '\\'",
+                        (config["configurable"]["checkpoint_id"],),
+                    ).fetchone():
+                        await asyncio.sleep(0.01)
+                with closing(sqlite3.connect(crashed)) as copy:
                     now.backup(copy)
         return await real(self, config, checkpoint, metadata, new_versions)
 
