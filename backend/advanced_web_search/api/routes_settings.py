@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..config import CLOUD_DEFAULTS, DEFAULT_SCORE_WEIGHTS, DEPTH_PRESETS, get_settings
 from ..db import repositories
+from ..llm import agent_cli, vault
 from ..llm import provider as llm_provider
-from ..llm import vault
+from ..llm.errors import LLMError
 from ..llm.hardware import hardware_info
+from ..llm.model_ids import format_cli
 from ..llm.provider import llm_status, role_overrides
 from ..models.schemas import (
     ActiveLLM,
+    CliProviderStatus,
+    CliProviderUpdate,
+    CliTestBody,
     CustomEndpoint,
     LLMStatus,
     ModelMap,
@@ -287,6 +292,51 @@ def _apply_settings(body: SettingsUpdate) -> None:
 async def update_settings_endpoint(body: SettingsUpdate) -> SettingsOut:
     await asyncio.to_thread(_apply_settings, body)
     return await _settings_payload()
+
+
+# --------------------------------------------------------------------------- #
+# Agent CLIs installed on this computer (claude / codex / opencode)
+# --------------------------------------------------------------------------- #
+
+CliId = Literal["claude", "codex", "opencode"]
+
+# Probing takes seconds; the page shows "checking" and asks again meanwhile.
+_CLI_LIST_WAIT = 1.5
+
+
+@router.get("/settings/cli-providers", response_model=list[CliProviderStatus])
+async def list_cli_providers(refresh: bool = False) -> list[dict]:
+    """Status of all three CLIs, cached. Asks no model anything, so it is free."""
+    return await agent_cli.status.get_all(
+        refresh=refresh, wait=None if refresh else _CLI_LIST_WAIT
+    )
+
+
+@router.post("/settings/cli-providers/{cli}/refresh", response_model=CliProviderStatus)
+async def refresh_cli_provider(cli: CliId) -> dict:
+    return await agent_cli.status.get(cli, refresh=True)
+
+
+@router.patch("/settings/cli-providers/{cli}", response_model=CliProviderStatus)
+async def update_cli_provider(cli: CliId, body: CliProviderUpdate) -> dict:
+    """Use another executable or settings folder. 422 when it is not usable."""
+    try:
+        await agent_cli.configure(cli, **body.model_dump(exclude_unset=True))
+    except LLMError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    return await agent_cli.status.get(cli, refresh=True)
+
+
+@router.post("/settings/cli-providers/{cli}/test")
+async def test_cli_provider(cli: CliId, body: Optional[CliTestBody] = None) -> dict:
+    """One tiny real prompt with a model/effort that need not be saved yet."""
+    model = ((body.model if body else None) or "").strip()
+    effort = ((body.effort if body else None) or "").strip()
+    try:
+        target = format_cli(cli, model or None, effort or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await llm_provider.probe_model(target)
 
 
 # --------------------------------------------------------------------------- #

@@ -101,15 +101,14 @@ def _build_state_graph():
 
 
 async def reset() -> None:
-    """Drop the cached compiled graph + checkpointer singleton.
+    """Close the checkpointer and drop the cached graph.
 
-    Test-support hook: the compiled graph, its AsyncSqliteSaver and the backing
-    aiosqlite connection are bound to the event loop they were created in. Tests
-    that run each case in a fresh loop (and/or a fresh temp DB) must drop these
-    so the next ``get_compiled_graph()`` rebuilds them in the current loop.
+    Called when the server stops. All of it is bound to the event loop it was
+    created in, so tests that use a fresh loop or database per case call it too.
     """
-    global _compiled, _conn, _saver
+    global _compiled, _conn, _saver, _lock
     conn = _conn
+    _lock = asyncio.Lock()
     _compiled = None
     _saver = None
     _conn = None
@@ -118,6 +117,18 @@ async def reset() -> None:
             await conn.close()
         except Exception:
             pass
+
+
+async def release_checkpointer() -> None:
+    """Roll back a checkpoint write that was cancelled before its commit.
+
+    Its transaction would stay open and lock everyone else out of the database.
+    No other write can be affected: the saver's lock is held from the first
+    statement to the commit.
+    """
+    if _saver is not None and _conn is not None:
+        async with _saver.lock:
+            await _conn.rollback()
 
 
 async def get_compiled_graph():

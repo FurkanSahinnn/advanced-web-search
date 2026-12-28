@@ -53,6 +53,8 @@ class ResearchState(TypedDict, total=False):
     bilingual: bool
     gap_min_sources: int
     query_variants: int
+    scope: dict[str, Any]           # models.schemas.ResearchScope ({} = no restriction)
+    second_opinion: dict[str, Any]  # ActiveLLM that double-checks the claims ({} = off)
 
     # --- iterative-loop bookkeeping ---
     research_round: int
@@ -130,6 +132,8 @@ def initial_state(
     bilingual: bool = True,
     gap_min_sources: int = 3,
     query_variants: int = 3,
+    scope: dict[str, Any] | None = None,
+    second_opinion: dict[str, Any] | None = None,
 ) -> ResearchState:
     return ResearchState(
         project_id=project_id,
@@ -152,6 +156,8 @@ def initial_state(
         bilingual=bilingual,
         gap_min_sources=gap_min_sources,
         query_variants=query_variants,
+        scope=scope or {},
+        second_opinion=second_opinion or {},
         research_round=0,
         researched_subtopic_ids=[],
         gap_subtopic_ids=[],

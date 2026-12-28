@@ -101,6 +101,24 @@ def no_network():
         pytest.fail(f"test tried to reach the network: {', '.join(hosts)}; mock that call")
 
 
+@pytest.fixture(autouse=True)
+def no_real_clis(monkeypatch):
+    """A developer's own claude/codex/opencode must never be found, let alone asked."""
+    from advanced_web_search.llm.agent_cli import discovery, status
+
+    monkeypatch.setattr(discovery, "candidates", lambda cli: [])
+    status.reset_cache()
+    yield
+    status.reset_cache()
+
+
+@pytest.fixture
+def fake_cli(monkeypatch, tmp_path):
+    from .fakes import FakeCli
+
+    return FakeCli(monkeypatch, tmp_path)
+
+
 # --------------------------------------------------------------------------- #
 # Deterministic fakes for the external seams
 # --------------------------------------------------------------------------- #

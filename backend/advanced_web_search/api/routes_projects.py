@@ -13,6 +13,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 
 from ..db import repositories
+from ..graph import runner
+from ..graph.run_manager import load_json
 from ..models.schemas import (
     AskAnswerOut,
     CitationOut,
@@ -22,6 +24,7 @@ from ..models.schemas import (
     ReportGrounding,
     ReportOut,
     ReportQuality,
+    RunOptions,
     RunOut,
     RunQueryOut,
     ScoreBreakdown,
@@ -252,7 +255,12 @@ def _run_out(row: dict) -> RunOut:
         id=int(row["id"]),
         project_id=int(row["project_id"]),
         thread_id=row.get("thread_id") or "",
-        status=row.get("status") or "running",
+        status=row.get("status") or "created",
+        pause_reason=row.get("pause_reason"),
+        pause_message=row.get("pause_message"),
+        pause_provider=row.get("pause_provider"),
+        resume_at=row.get("resume_at"),
+        config=load_json(row.get("config")) or None,
         error=row.get("error"),
         started_at=str(row.get("started_at") or ""),
         finished_at=row.get("finished_at"),
@@ -275,33 +283,17 @@ async def list_projects_endpoint() -> list[ProjectOut]:
 
 @router.post("/projects")
 async def create_project_endpoint(body: ProjectCreate) -> dict:
+    """Create a project and start its run. The options apply to this run only."""
     title = body.title or body.query.strip()[:80]
+    options = body.model_dump(mode="json", include=set(RunOptions.model_fields))
+    options["report_languages"] = body.report_languages or [body.language]
+    config = await asyncio.to_thread(runner.resolve_config, options)
     pid = await asyncio.to_thread(
         repositories.create_project, title, body.query, body.language,
-        body.report_languages,
+        config["report_languages"],
     )
-
-    if body.depth:
-        await asyncio.to_thread(repositories.set_setting, "depth", body.depth)
-        # The depth preset (chosen on Home) is now the SOLE control for these
-        # breadth/loop knobs — their Settings sliders were removed. Clear any stale
-        # saved overrides so an old value can't silently shadow the chosen preset
-        # (e.g. picking "quick" must actually mean 1 round / 4 subtopics, not a
-        # previously-saved 3 / 12).
-        for _k in (
-            "max_research_rounds", "gap_min_sources", "query_variants", "snowball_top_k",
-            "max_subtopics", "results_per_source",
-        ):
-            await asyncio.to_thread(repositories.delete_setting, _k)
-    if body.weights is not None:
-        await asyncio.to_thread(repositories.set_setting, "weights", body.weights.model_dump())
-    if body.require_approval is not None:
-        await asyncio.to_thread(
-            repositories.set_setting, "require_approval", bool(body.require_approval)
-        )
-
-    await asyncio.to_thread(repositories.set_project_status, pid, "planning")
-    run = await asyncio.to_thread(repositories.create_run, pid)
+    run = await asyncio.to_thread(repositories.create_run, pid, config)
+    runner.start(run["id"])
 
     project_row = await asyncio.to_thread(repositories.get_project, pid)
     run_row = await asyncio.to_thread(repositories.get_run, run["id"]) or run
@@ -360,5 +352,6 @@ async def get_project_endpoint(pid: int) -> dict:
 
 @router.delete("/projects/{pid}")
 async def delete_project_endpoint(pid: int) -> dict:
-    await asyncio.to_thread(repositories.delete_project, pid)
+    """Stop the project's run, if any, and delete everything it produced."""
+    await runner.delete_project(pid)
     return {"ok": True}

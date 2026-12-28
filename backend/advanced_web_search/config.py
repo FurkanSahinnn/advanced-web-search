@@ -327,6 +327,9 @@ class Settings(BaseSettings):
     verifier_max_iterations: int = 1  # rewrites after verification; 0 turns them off, 1 is the most
     require_approval: bool = True  # HITL gate before expensive retrieval
 
+    # Runs working at the same time; more are queued. Per kind (research, repo search).
+    max_concurrent_runs: int = Field(default=2, ge=1)
+
     # --- comprehensiveness / deep-search ---
     depth: str = DEFAULT_DEPTH            # quick | standard | deep | exhaustive
     max_research_rounds: int = 3          # iterative gap-driven follow-up rounds (cap)

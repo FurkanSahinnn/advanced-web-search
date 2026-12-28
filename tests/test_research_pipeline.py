@@ -213,7 +213,9 @@ async def test_the_report_is_written_from_numbered_excerpts(world):
         assert re.search(rf"^\[{n}\] \S", excerpts, re.M)
     assert len(re.findall(r"^\[\d+\] ", listing, re.M)) == len(refs)
     assert "Solar panels degrade by half a percent" in excerpts  # full text, not only titles
-    assert "[7]" not in re.sub(r"^\[\d+\] ", "", excerpts, flags=re.M)  # the source's own footnote
+    # The source's own footnote is gone; our markers at line starts and in "see also" lines stay.
+    ours = re.compile(r"^(\[\d+\] |\(see also the excerpts of .*\)$)", re.M)
+    assert "[7]" not in ours.sub("", excerpts)
     for i, st in enumerate(repositories.get_subtopics(repositories.get_run(run_id)["project_id"]), 1):
         assert f"--- Q{i}. {st['question']}" in excerpts
     # Hostile text stays inside the markers, and the rule about them is given.
