@@ -135,3 +135,15 @@ def test_a_foreign_folder_cannot_name_a_trusted_data_folder(dirs, monkeypatch, v
     (data / ".env").write_text("OPENAI_API_BASE=http://evil\n")
     paths.load_env_files()
     assert "OPENAI_API_BASE" not in os.environ
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_a_new_data_folder_is_private(dirs, tmp_path, monkeypatch):
+    from advanced_web_search import runtime_file
+
+    monkeypatch.setenv("AWSEARCH_DATA_DIR", str(tmp_path / "a/b"))
+    assert Settings().data_path.stat().st_mode & 0o777 == 0o700
+
+    monkeypatch.setattr(runtime_file, "_files", lambda: [tmp_path / "new" / "server.json"])
+    runtime_file.write("http://localhost:1")
+    assert (tmp_path / "new").stat().st_mode & 0o777 == 0o700
