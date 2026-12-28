@@ -38,7 +38,7 @@ dependencies = [
     "ddgs>=9.0,<10",             # keyless web search (DuckDuckGo)
     "trafilatura>=2.0,<3",       # robust full-text article extraction
     "feedparser>=6.0,<7",        # arXiv Atom feeds
-    "selectolax>=0.3.21,<1",     # fast HTML parsing fallback
+    "selectolax>=0.3.21,<2",     # fast HTML parsing fallback
     "pypdf>=5.1,<8",             # OA PDF -> text for academic full-text grounding
 
     # --- MCP server: use the app from Claude Code, Codex or OpenCode ---
