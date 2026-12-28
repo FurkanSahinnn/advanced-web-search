@@ -9,8 +9,12 @@ logic in `provider._prepare`.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from advanced_web_search.config import CLOUD_DEFAULTS
+from advanced_web_search.db import repositories
 from advanced_web_search.llm import provider, vault
 
 
@@ -20,7 +24,7 @@ def _clean_vault_state(monkeypatch):
     # every test so cases don't leak a derived key into one another. Also clear
     # any REAL cloud key from the environment (the developer's .env may hold
     # one) so env-fallback assertions are deterministic.
-    for env in vault.CLOUD_ENV.values():
+    for env in (*vault.CLOUD_ENV.values(), "GOOGLE_API_KEY"):
         monkeypatch.delenv(env, raising=False)
     vault.lock()
     vault._unlock_failures = 0  # reset the cross-test brute-force back-off counter
@@ -89,6 +93,66 @@ def test_change_password_and_reset(fresh_env):
     assert vault.cloud_providers_with_keys() == []
 
 
+def test_change_password_enforces_the_minimum_length(fresh_env):
+    vault.setup("old-pass-12")
+    assert vault.change_password("old-pass-12", "short")["ok"] is False
+    assert vault.change_password("old-pass-12", "")["ok"] is False
+    vault.lock()
+    assert vault.unlock("old-pass-12")["ok"] is True
+
+
+def test_change_password_refuses_to_drop_corrupt_entries(fresh_env):
+    vault.setup("old-pass-12")
+    vault.set_key("openai", "sk-good")
+    vault.set_key("groq", "gsk_bad")
+    blob = repositories.get_setting("vault_secrets")
+    blob["groq"]["ct"] = blob["openai"]["ct"]
+    repositories.set_setting("vault_secrets", blob)
+
+    res = vault.change_password("old-pass-12", "new-pass-12")
+    assert res["ok"] is False
+    assert res["corrupt_entries"] == ["groq"]
+    assert repositories.get_setting("vault_secrets") == blob  # nothing was touched
+
+    # Re-entering (or deleting) the damaged key unblocks the change.
+    assert vault.set_key("groq", "gsk_new")["ok"]
+    assert vault.change_password("old-pass-12", "new-pass-12")["ok"] is True
+    vault.lock()
+    assert vault.unlock("new-pass-12") == {"ok": True, "error": None}
+    assert vault.effective_cloud_key("groq") == "gsk_new"
+
+
+@pytest.mark.parametrize("operation", ["change", "set", "delete"])
+def test_vault_rows_are_written_together_or_not_at_all(fresh_env, monkeypatch, operation):
+    """A crash between the two rows would make every stored key unreadable."""
+    vault.setup("old-pass-12")
+    vault.set_key("openai", "sk-keep")
+    before = {k: repositories.get_setting(k) for k in ("vault_meta", "vault_secrets")}
+
+    # Let the first row through and fail while the second one is written.
+    real, calls = json.dumps, []
+
+    def _dies_on_second(value, **kw):
+        calls.append(value)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        return real(value, **kw)
+
+    monkeypatch.setattr(repositories.json, "dumps", _dies_on_second)
+    res = {
+        "change": lambda: vault.change_password("old-pass-12", "new-pass-12"),
+        "set": lambda: vault.set_key("groq", "gsk_x"),
+        "delete": lambda: vault.delete_key("openai"),
+    }[operation]()
+    monkeypatch.setattr(repositories.json, "dumps", real)
+
+    assert res["ok"] is False and len(calls) == 2
+    assert {k: repositories.get_setting(k) for k in before} == before
+    vault.lock()
+    assert vault.unlock("old-pass-12")["ok"] is True
+    assert vault.effective_cloud_key("openai") == "sk-keep"
+
+
 def test_env_fallback_when_locked_or_unconfigured(fresh_env, monkeypatch):
     # With no vault and a key in the environment, the env key is used (legacy).
     monkeypatch.setenv("GROQ_API_KEY", "gsk-env-7777")
@@ -119,9 +183,19 @@ def test_set_key_requires_unlocked(fresh_env):
 
 def test_runtime_overrides(fresh_env):
     # active_llm
-    assert vault.current_active_llm() == {"kind": "auto", "provider": None}
+    assert vault.current_active_llm() == {
+        "kind": "auto", "provider": None, "model": None, "effort": None}
     vault.set_active_llm("cloud", "openai")
-    assert vault.current_active_llm() == {"kind": "cloud", "provider": "openai"}
+    assert vault.current_active_llm() == {
+        "kind": "cloud", "provider": "openai", "model": None, "effort": None}
+    vault.set_active_llm("cli", "claude", "sonnet", "high")
+    assert vault.current_active_llm() == {
+        "kind": "cli", "provider": "claude", "model": "sonnet", "effort": "high"}
+    # An unusable selection is refused, not silently turned into "auto".
+    for bad in (("bogus", None), ("cloud", "nope"), ("cli", "openai"), ("cli", None)):
+        with pytest.raises(ValueError):
+            vault.set_active_llm(*bad)
+    assert vault.current_active_llm()["kind"] == "cli"
 
     # ollama base url + local model overrides
     vault.set_ollama_base_url("http://box:11434")
@@ -171,7 +245,12 @@ def test_default_model_follows_active_selection(fresh_env, monkeypatch):
     # Pinned cloud provider (with a stored key) wins.
     vault.set_key("openai", "sk-k")
     vault.set_active_llm("cloud", "openai")
-    assert provider._default_model() == "openai/gpt-4o-mini"
+    assert provider._default_model() == CLOUD_DEFAULTS["openai"]
+
+    # A pinned cloud provider can carry its own model, with or without prefix.
+    for name in ("gpt-x", "openai/gpt-x"):
+        vault.set_active_llm("cloud", "openai", name)
+        assert provider._default_model() == "openai/gpt-x"
 
     # Pinned custom endpoint -> the custom/<model> sentinel.
     vault.set_custom_endpoint("http://localhost:1234/v1", "local-model")

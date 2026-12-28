@@ -836,6 +836,19 @@ def get_setting(key: str) -> Any:
         return None
 
 
+def set_settings(values: dict[str, Any]) -> None:
+    """Write several settings in ONE transaction (all of them or none)."""
+    def _body(c) -> None:
+        for key, value in values.items():
+            c.execute(
+                """INSERT INTO app_settings(key, value) VALUES(?,?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+
+    run_in_tx(_body)
+
+
 def set_setting(key: str, value: Any) -> None:
     with tx() as c:
         c.execute(
