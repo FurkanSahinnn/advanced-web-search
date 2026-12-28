@@ -1,8 +1,8 @@
-import { HelpCircle } from "lucide-react";
 import type { ScoreWeights as Weights } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { formatPercent } from "../lib/format";
+import { Field } from "./ui/field";
 import { Slider } from "./ui/slider";
-import { Tooltip } from "./ui/tooltip";
 import { cn } from "../lib/cn";
 
 const KEYS: (keyof Weights)[] = [
@@ -22,53 +22,42 @@ export function ScoreWeights({
   onChange: (w: Weights) => void;
   className?: string;
 }) {
-  const { t } = useLang();
-  const total =
-    value.relevance +
-      value.authority +
-      value.recency +
-      value.citation_impact +
-      value.evidence || 1;
-
-  const normalized = (k: keyof Weights) => value[k] / total;
-
-  const setRaw = (k: keyof Weights, raw: number) => {
-    onChange({ ...value, [k]: raw });
-  };
+  const { t, lang } = useLang();
+  const total = KEYS.reduce((sum, k) => sum + value[k], 0) || 1;
 
   return (
-    <div className={cn("space-y-3", className)}>
+    <div className={cn("space-y-4", className)}>
       {KEYS.map((k) => {
-        const pct = Math.round(normalized(k) * 100);
+        const share = formatPercent(Math.round((value[k] / total) * 100), lang);
         return (
-          <div key={k}>
-            <div className="mb-1 flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1 text-[var(--color-fg)]">
+          <Field
+            key={k}
+            label={
+              <span className="flex justify-between">
                 {t(`weights.${k}`)}
-                <Tooltip wide label={t(`weights.${k}.desc`)}>
-                  <HelpCircle
-                    size={12}
-                    className="cursor-help text-[var(--color-faint)] hover:text-[var(--color-muted)]"
-                  />
-                </Tooltip>
+                <span className="tabular-nums text-[var(--color-muted)]">
+                  {share}
+                </span>
               </span>
-              <span className="tabular-nums text-[var(--color-accent)]">
-                {pct}%
-              </span>
-            </div>
-            <Slider
-              min={0}
-              max={1}
-              step={0.01}
-              value={value[k]}
-              onChange={(e) => setRaw(k, parseFloat(e.target.value))}
-            />
-          </div>
+            }
+            hint={t(`weights.${k}.desc`)}
+          >
+            {(props) => (
+              <Slider
+                {...props}
+                min={0}
+                max={1}
+                step={0.01}
+                value={value[k]}
+                aria-valuetext={share}
+                onChange={(e) =>
+                  onChange({ ...value, [k]: parseFloat(e.target.value) })
+                }
+              />
+            )}
+          </Field>
         );
       })}
-      <p className="pt-1 text-[11px] text-[var(--color-faint)]">
-        {t("settings.weightsHint")}
-      </p>
     </div>
   );
 }
