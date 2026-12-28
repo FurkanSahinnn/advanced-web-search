@@ -1,0 +1,23 @@
+"""Small asyncio helpers."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Coroutine
+
+
+async def gather_or_cancel(*coros: Coroutine[Any, Any, Any]) -> list[Any]:
+    """``asyncio.gather`` that does not leave siblings running after a failure.
+
+    Plain ``gather`` propagates the first exception while the other coroutines
+    carry on in the background (and keep calling the model). Here they are
+    cancelled and awaited first.
+    """
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
