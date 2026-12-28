@@ -11,6 +11,7 @@ import type {
   RepoSearchDetail,
 } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { usageText, useUsesPlan } from "../lib/usage";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { StatusBadge } from "../components/StatusBadge";
@@ -20,7 +21,8 @@ import { RepoTrace } from "../components/RepoTrace";
 export function RepoResults() {
   const { searchId } = useParams<{ searchId: string }>();
   const sid = Number(searchId);
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const usesPlan = useUsesPlan();
 
   const [detail, setDetail] = useState<RepoSearchDetail | null>(null);
   const [saveTarget, setSaveTarget] = useState<RepoCardOut | null>(null);
@@ -108,14 +110,18 @@ export function RepoResults() {
         )}
         <div className="ml-auto flex items-center gap-2">
           {stream.cost && stream.cost.calls > 0 && (
-            <span className="text-xs text-[var(--color-faint)]">
-              {stream.cost.total_tokens.toLocaleString()} tok · $
-              {stream.cost.cost_usd.toFixed(4)}
+            <span className="text-xs text-[var(--color-muted)]">
+              {usageText(stream.cost, usesPlan, lang, t)}
             </span>
           )}
           {running && (
-            <Button variant="danger" size="sm" onClick={cancel}>
-              <X size={14} />
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={cancel}
+              aria-label={t("run.cancel")}
+            >
+              <X size={14} aria-hidden />
             </Button>
           )}
           <a href={repoExportUrl(sid, "markdown")} download>

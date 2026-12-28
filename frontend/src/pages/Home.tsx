@@ -1,34 +1,62 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import {
-  ArrowRight,
-  ShieldCheck,
-  Clock,
-  Award,
-  Trash2,
-} from "lucide-react";
-import { api, ApiError } from "../lib/api";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, ShieldCheck, Clock, Award, Trash2 } from "lucide-react";
+import { api } from "../lib/api";
+import { errorText } from "../lib/errors";
+import { formatPercent, percentLeft } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import { REPORT_LANGUAGE_CODES, langKey } from "../lib/languages";
-import type { ProjectOut, SearchDepth } from "../lib/types";
+import type { CliProviderStatus, ProjectOut, SearchDepth } from "../lib/types";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { Card } from "../components/ui/card";
 import { Spinner } from "../components/ui/spinner";
 import { StatusBadge } from "../components/StatusBadge";
-import { NoModelBanner } from "../components/NoModelBanner";
+import { DepthPicker, toDepth } from "../components/DepthPicker";
+import { limitLabel } from "../components/LimitMeter";
+import { ModelSwitcher } from "../components/ModelSwitcher";
+import { SetupCard } from "../components/SetupCard";
+import { CheckboxRow } from "../components/ui/field";
+import { Notice } from "../components/ui/notice";
+import { activeCliStatus, cliLabel } from "../lib/models";
+import { useModelReadiness } from "../lib/readiness";
+import { useSettings } from "../lib/settings-store";
 import { cn } from "../lib/cn";
 
-const DEPTHS: SearchDepth[] = ["quick", "standard", "deep", "exhaustive"];
+// The question survives a detour to Settings.
+const QUESTION_KEY = "aws.question";
+
+function readQuestion(): string {
+  try {
+    return sessionStorage.getItem(QUESTION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function keepQuestion(text: string) {
+  try {
+    sessionStorage.setItem(QUESTION_KEY, text);
+  } catch {
+    /* storage can be blocked */
+  }
+}
 
 export function Home() {
   const { t } = useLang();
   const nav = useNavigate();
 
-  const [query, setQuery] = useState("");
+  const { settings, clis } = useSettings();
+  const readiness = useModelReadiness();
+
+  const [query, setQuery] = useState(readQuestion);
   const [reportLanguages, setReportLanguages] = useState<string[]>(["auto"]);
-  const [depth, setDepth] = useState<SearchDepth>("quick");
-  const [requireApproval, setRequireApproval] = useState(false);
+  // Null until changed here; the saved defaults apply to this run otherwise.
+  const [ownDepth, setOwnDepth] = useState<SearchDepth | null>(null);
+  const [ownApproval, setOwnApproval] = useState<boolean | null>(null);
+  const depth = ownDepth ?? toDepth(settings?.depth);
+  const requireApproval = ownApproval ?? settings?.require_approval ?? false;
+  const [setupAttention, setSetupAttention] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,6 +74,8 @@ export function Home() {
     loadProjects();
   }, []);
 
+  useEffect(() => keepQuestion(query), [query]);
+
   const toggleLanguage = (code: string) => {
     setReportLanguages((prev) => {
       if (code === "auto") return ["auto"];
@@ -57,9 +87,15 @@ export function Home() {
     });
   };
 
+  const needsSetup = readiness.known && !readiness.usable;
+
   const submit = async () => {
     const q = query.trim();
     if (q.length < 3 || submitting) return;
+    if (needsSetup) {
+      setSetupAttention((n) => n + 1);
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -68,18 +104,21 @@ export function Home() {
         language: reportLanguages.includes("auto")
           ? "auto"
           : reportLanguages[0],
-        depth,
-        require_approval: requireApproval,
+        // Without settings the server's own defaults are the better guess.
+        ...(settings || ownDepth ? { depth } : {}),
+        ...(settings || ownApproval !== null
+          ? { require_approval: requireApproval }
+          : {}),
       });
+      keepQuestion("");
       nav(`/research/${project.id}`);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t("common.error"));
+      setError(errorText(e, t));
       setSubmitting(false);
     }
   };
 
-  const onDelete = async (id: number, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const onDelete = async (id: number) => {
     await api.deleteProject(id).catch(() => {});
     loadProjects();
   };
@@ -91,10 +130,8 @@ export function Home() {
   ];
 
   return (
-    <>
-      <NoModelBanner />
-      <div className="mx-auto max-w-3xl px-4 py-10">
-        <div className="mb-6 text-center">
+    <div className="mx-auto max-w-3xl px-4 py-8 sm:py-10">
+      <div className="mb-6 text-center">
         <h1 className="text-balance text-3xl font-bold tracking-tight text-[var(--color-fg)] sm:text-4xl">
           {t("home.heroTitle")}
         </h1>
@@ -103,11 +140,17 @@ export function Home() {
         </p>
       </div>
 
+      {needsSetup && <SetupCard attention={setupAttention} />}
+
       <Card className="p-4">
-        <label className="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">
+        <label
+          htmlFor="question"
+          className="mb-1.5 block text-xs font-medium text-[var(--color-fg)]"
+        >
           {t("home.queryLabel")}
         </label>
         <Textarea
+          id="question"
           autoFocus
           rows={4}
           value={query}
@@ -119,37 +162,22 @@ export function Home() {
           className="text-base"
         />
 
-        <div className="mt-3">
-          <label className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
-            {t("home.depth")}
-          </label>
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-            {DEPTHS.map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setDepth(d)}
-                aria-pressed={depth === d}
-                className={cn(
-                  "rounded-[var(--radius)] border px-2.5 py-1.5 text-xs font-medium transition-colors",
-                  depth === d
-                    ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                    : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-fg)]",
-                )}
-              >
-                {t(`depth.${d}`)}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1.5 text-[11px] leading-snug text-[var(--color-muted)]">
-            {t(`depth.${depth}.desc`)}
-          </p>
+        <div className="mt-4">
+          <DepthPicker
+            label={t("home.depth")}
+            value={depth}
+            onChange={setOwnDepth}
+          />
+          <QuotaHint
+            cli={activeCliStatus(settings, clis)}
+            heavy={depth === "deep" || depth === "exhaustive"}
+          />
         </div>
 
-        <div className="mt-3">
-          <label className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
+        <fieldset className="mt-4">
+          <legend className="mb-1.5 text-xs font-medium text-[var(--color-fg)]">
             {t("home.reportLanguage")}
-          </label>
+          </legend>
           <div className="flex flex-wrap gap-1.5">
             {REPORT_LANGUAGE_CODES.map((code) => {
               const active = reportLanguages.includes(code);
@@ -160,9 +188,9 @@ export function Home() {
                   onClick={() => toggleLanguage(code)}
                   aria-pressed={active}
                   className={cn(
-                    "rounded-[var(--radius)] border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    "min-h-9 rounded-[var(--radius)] border px-2.5 py-1.5 text-xs font-medium transition-colors",
                     active
-                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
                       : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-fg)]",
                   )}
                 >
@@ -171,41 +199,40 @@ export function Home() {
               );
             })}
           </div>
-          <p className="mt-1.5 text-[11px] leading-snug text-[var(--color-muted)]">
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--color-muted)]">
             {t("home.reportLanguageHint")}
           </p>
+        </fieldset>
+
+        <div className="mt-4 border-t border-[var(--color-border)] pt-4">
+          <CheckboxRow
+            label={t("home.requireApproval")}
+            hint={t("home.requireApprovalHint")}
+            checked={requireApproval}
+            onChange={setOwnApproval}
+          />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--color-muted)]">
-            <input
-              type="checkbox"
-              checked={requireApproval}
-              onChange={(e) => setRequireApproval(e.target.checked)}
-              className="h-4 w-4 accent-[var(--color-accent)]"
-            />
-            <span title={t("home.requireApprovalHint")}>
-              {t("home.requireApproval")}
-            </span>
-          </label>
-
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <ModelSwitcher className="max-w-full sm:max-w-[60%]" />
           <Button
             onClick={submit}
             disabled={submitting || query.trim().length < 3}
-            size="lg"
-            className="ml-auto"
+            className="ml-auto max-sm:w-full"
           >
             {submitting ? (
               <Spinner size={16} className="text-current" />
             ) : (
-              <ArrowRight size={16} />
+              <ArrowRight size={16} aria-hidden />
             )}
             {submitting ? t("home.submitting") : t("home.submit")}
           </Button>
         </div>
 
         {error && (
-          <p className="mt-2 text-xs text-[var(--color-danger)]">{error}</p>
+          <Notice tone="danger" className="mt-3" title={t("home.startFailed")}>
+            {error}
+          </Notice>
         )}
       </Card>
 
@@ -233,7 +260,7 @@ export function Home() {
             <Spinner />
           </div>
         ) : projects.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-[var(--color-border)] px-4 py-8 text-center text-xs text-[var(--color-faint)]">
+          <p className="rounded-lg border border-dashed border-[var(--color-border)] px-4 py-8 text-center text-xs text-[var(--color-muted)]">
             {t("home.noProjects")}
           </p>
         ) : (
@@ -241,23 +268,27 @@ export function Home() {
             {projects.map((p) => (
               <li
                 key={p.id}
-                onClick={() => nav(`/research/${p.id}`)}
                 className={cn(
-                  "group flex cursor-pointer items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]",
+                  "group relative flex items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]",
                 )}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-[var(--color-fg)]">
+                  {/* The link covers the whole row; the delete button sits above it. */}
+                  <Link
+                    to={`/research/${p.id}`}
+                    className="block truncate text-sm font-medium text-[var(--color-fg)] after:absolute after:inset-0 after:rounded-lg"
+                  >
                     {p.title || p.root_query}
-                  </p>
-                  <p className="truncate text-[11px] text-[var(--color-faint)]">
+                  </Link>
+                  <p className="truncate text-[11px] text-[var(--color-muted)]">
                     {p.root_query}
                   </p>
                 </div>
                 <StatusBadge status={p.status} />
                 <button
-                  onClick={(e) => onDelete(p.id, e)}
-                  className="text-[var(--color-faint)] opacity-0 transition-opacity hover:text-[var(--color-danger)] group-hover:opacity-100"
+                  type="button"
+                  onClick={() => onDelete(p.id)}
+                  className="relative rounded text-[var(--color-muted)] transition-opacity hover:text-[var(--color-danger)] focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
                   aria-label={t("common.delete")}
                 >
                   <Trash2 size={15} />
@@ -267,7 +298,39 @@ export function Home() {
           </ul>
         )}
       </section>
-      </div>
-    </>
+    </div>
+  );
+}
+
+/** What a CLI run costs in terms of the plan, where it matters. */
+function QuotaHint({
+  cli,
+  heavy,
+}: {
+  cli: CliProviderStatus | undefined;
+  heavy: boolean;
+}) {
+  const { t, lang } = useLang();
+  if (!cli) return null;
+  const name = cliLabel(cli.id);
+  if (cli.state === "limit_reached")
+    return (
+      <Notice tone="warn" className="mt-2">
+        {t("home.quotaReached", { name })}
+      </Notice>
+    );
+  if (!heavy) return null;
+  const tightest = [...cli.limits].sort(
+    (a, b) => b.used_percent - a.used_percent,
+  )[0];
+  return (
+    <Notice className="mt-2">
+      {t("home.quotaHint", { name })}
+      {tightest &&
+        ` ${t("home.quotaLeft", {
+          limit: limitLabel(tightest, t),
+          percent: formatPercent(percentLeft(tightest.used_percent), lang),
+        })}`}
+    </Notice>
   );
 }
