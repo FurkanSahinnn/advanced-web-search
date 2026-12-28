@@ -136,7 +136,7 @@ def test_port_of_another_program_is_a_clear_error(http_server, served, opened, c
     assert served == opened == []
 
 
-def test_browser_opens_only_after_the_server_answers(http_server, opened, monkeypatch):
+def test_browser_opens_only_after_the_server_answers(opened, monkeypatch):
     answers = iter([ConnectionRefusedError(), ConnectionRefusedError(), b"{}"])
     tries = []
 
