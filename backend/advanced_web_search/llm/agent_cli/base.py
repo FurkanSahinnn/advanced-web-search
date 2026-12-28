@@ -79,8 +79,10 @@ def build_turn(messages: list[dict], *, model: str, effort: str | None, json_mod
             f"\n\n## Current message\n\n{text}" if role == "user"
             else f"\n\n## Continue this reply\n\nAssistant: {text}"
         )
-    if prompt.lstrip().startswith("/"):
-        # Claude Code and OpenCode run a message that starts with a slash as a command.
+    if re.match(r"\W*?/", prompt):
+        # Claude Code and OpenCode run a message that starts with a slash as a command, and
+        # OpenCode 1.x then runs !`...` in it in a shell. What they skip before the slash
+        # differs from str.strip(), e.g. U+FEFF, so any text before the first word counts.
         prompt = f"Message:\n\n{prompt}"
     if json_mode:
         system = (

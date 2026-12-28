@@ -158,6 +158,9 @@ def _banner(url: str) -> None:
     print(f"  {_TITLE} {__version__} - local-first deep research")
     print(f"  Open:  {url}")
     print(f"  Data:  {data_dir} ({paths.describe_data_dir(data_dir)})")
+    if local := paths.unused_local_data():
+        print(f"  Note:  {local} holds another database, which is not used.")
+        print("         If it is yours, set AWSEARCH_DATA_DIR to that folder to open it.")
     for env_file in paths.loaded_env_files:
         print(f"  Env:   {env_file}")
     print("  Press Ctrl+C to stop.")

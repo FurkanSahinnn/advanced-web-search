@@ -259,6 +259,17 @@ def test_scratch_files_are_private(tmp_path):
     assert not path.exists()
 
 
+@posix_only
+def test_a_scratch_folder_taken_over_by_another_user_is_not_used(monkeypatch):
+    """After a cleaner removed ours, somebody else can create a folder of that name."""
+    first = env.scratch("opencode-config")
+    monkeypatch.setattr(env.os, "geteuid", lambda: os.getuid() + 1)
+    assert env.scratch("opencode-config") != first
+    monkeypatch.undo()
+    env.remove_scratch()
+    env.shutil.rmtree(first.parent)
+
+
 # --------------------------------------------------------------------------- #
 # Messages
 # --------------------------------------------------------------------------- #
@@ -502,3 +513,10 @@ async def test_limits_and_failures_update_the_status(fake_cli):
     await fails(fake_cli.install("claude", "rate_limit"))
     assert (await status.get("claude"))["state"] == "limit_reached"
     assert status.known_problem("claude") == "limit_reached"
+
+
+@pytest.mark.parametrize("start", ["", "\n ", "\ufeff", "\u200b", "\u2060 "])
+def test_a_message_is_never_a_slash_command(start):
+    """OpenCode 1.x skips U+FEFF, and runs !`...` in the arguments of a command in a shell."""
+    assert turn(("user", f"{start}/init !`id`")).prompt.startswith("Message:")
+    assert turn(("user", "and/or")).prompt == "and/or"

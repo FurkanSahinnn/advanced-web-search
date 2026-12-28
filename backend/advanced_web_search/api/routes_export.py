@@ -7,6 +7,8 @@ GET /sources/{source_id}/cite   -> bibtex | ris (text/plain) for a single source
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Response
@@ -96,7 +98,13 @@ async def export_run(
         body = renderer(sources)
 
     if inline_print:
-        return Response(content=body, media_type="text/html; charset=utf-8")
+        # The app's own policy forbids inline scripts; this page has exactly one.
+        digest = base64.b64encode(hashlib.sha256(export_mod.PRINT_SCRIPT.encode()).digest()).decode()
+        return Response(content=body, media_type="text/html; charset=utf-8", headers={
+            "Content-Security-Policy": (
+                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{digest}'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        })
 
     if doc_lang:
         filename = f"advanced-web-search-{run_id}-{doc_lang}.{ext}"
