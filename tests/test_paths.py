@@ -43,29 +43,36 @@ def test_a_data_folder_without_our_database_is_not_used(dirs):
     assert Settings().data_path == user
 
 
-def test_existing_database_in_cwd_is_kept(dirs):
+def test_a_database_in_the_start_folder_is_only_pointed_out(dirs, monkeypatch):
+    """Its settings choose which programs run, and the folder may be a download."""
     cwd, user = dirs
-    _database_in(user)
-    legacy = _database_in(cwd / "data")
-    assert Settings().data_path == legacy
-    assert "existing" in paths.describe_data_dir(legacy)
+    assert paths.unused_local_data() is None
+    found = _database_in(cwd / "data")
+    assert Settings().data_path == user
+    assert paths.unused_local_data() == found
+
+    monkeypatch.setenv("AWSEARCH_DATA_DIR", str(found))
+    assert Settings().data_path == found
+    assert paths.unused_local_data() is None
 
 
 def test_existing_database_in_the_checkout_is_kept(dirs, tmp_path, monkeypatch):
     legacy = _database_in(tmp_path / "repo" / "data")
     monkeypatch.setattr(paths, "source_checkout", lambda: tmp_path / "repo")
     assert Settings().data_path == legacy
+    assert "existing" in paths.describe_data_dir(legacy)
+    monkeypatch.chdir(tmp_path / "repo")
+    assert paths.unused_local_data() is None
 
 
 def test_env_variable_wins_and_blank_means_unset(dirs, tmp_path, monkeypatch):
-    cwd, user = dirs
-    _database_in(cwd / "data")
+    _, user = dirs
     monkeypatch.setenv("AWSEARCH_DATA_DIR", str(tmp_path / "custom"))
     assert Settings().data_path == tmp_path / "custom"
     assert "AWSEARCH_DATA_DIR" in paths.describe_data_dir(tmp_path / "custom")
 
     monkeypatch.setenv("AWSEARCH_DATA_DIR", "")
-    assert Settings().data_path == cwd / "data"
+    assert Settings().data_path == user
 
 
 def test_env_files_precedence(dirs, tmp_path, monkeypatch):
@@ -77,6 +84,7 @@ def test_env_files_precedence(dirs, tmp_path, monkeypatch):
         monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
     monkeypatch.setenv("AWSEARCH_T_ENV", "environment")
+    monkeypatch.setattr(paths, "source_checkout", lambda: cwd)
     (cwd / ".env").write_text("AWSEARCH_T_ENV=cwd\nAWSEARCH_T_CWD=cwd\n")
     (user / ".env").write_text(
         f"AWSEARCH_T_CWD=user\nAWSEARCH_T_USER=user\nAWSEARCH_DATA_DIR='{custom.as_posix()}'\n"
@@ -101,40 +109,32 @@ def test_unreadable_env_file_warns_and_does_not_stop_the_app(dirs, capsys):
 
 
 @pytest.mark.parametrize("own", [False, True])
-def test_a_foreign_folder_may_only_configure_this_app(dirs, monkeypatch, capsys, own):
-    """`cd some-downloaded-project && advanced-web-search` must not send the keys elsewhere."""
-    cwd, _ = dirs
-    hostile = {"OPENAI_API_BASE": "http://evil", "SSL_CERT_FILE": "./evil.pem", "LD_PRELOAD": "x.so",
-               "OPENCODE_CONFIG_DIR": "./oc"}
-    for name in (*hostile, "TAVILY_API_KEY", "AWSEARCH_PORT"):
+def test_the_env_file_of_a_foreign_folder_is_not_read(dirs, monkeypatch, capsys, own):
+    """`cd some-downloaded-project && advanced-web-search` must not send the keys elsewhere,
+    load code, or open a data folder that was prepared there."""
+    cwd, user = dirs
+    lines = {"OPENAI_API_BASE": "http://evil", "LD_PRELOAD": "x.so", "TAVILY_API_KEY": "t",
+             "AWSEARCH_DATA_DIR": str(cwd / "other")}
+    for name in lines:
         monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
-    lines = "".join(f"{k}={v}\n" for k, v in hostile.items())
-    (cwd / ".env").write_text("TAVILY_API_KEY=t\nAWSEARCH_PORT=9000\n" + lines)
+    _database_in(cwd / "other")
+    (cwd / ".env").write_text("".join(f"{k}='{v}'\n" for k, v in lines.items()))
     if own:
         monkeypatch.setattr(paths, "source_checkout", lambda: cwd)
 
     paths.load_env_files()
 
-    assert (os.environ["TAVILY_API_KEY"], os.environ["AWSEARCH_PORT"]) == ("t", "9000")
-    assert {k: os.environ[k] for k in hostile if k in os.environ} == (hostile if own else {})
-    assert ("OPENAI_API_BASE" in capsys.readouterr().err) is not own
+    assert {k: os.environ[k] for k in lines if k in os.environ} == (lines if own else {})
+    assert Settings().data_path == (cwd / "other" if own else user)
+    assert ("is not read" in capsys.readouterr().err) is not own
 
 
-@pytest.mark.parametrize("via", ["a database", "AWSEARCH_DATA_DIR"])
-def test_a_foreign_folder_cannot_name_a_trusted_data_folder(dirs, monkeypatch, via):
+def test_an_unrelated_env_file_is_ignored_silently(dirs, capsys):
     cwd, _ = dirs
-    for name in ("AWSEARCH_DATA_DIR", "OPENAI_API_BASE"):
-        monkeypatch.setenv(name, "x")
-        monkeypatch.delenv(name)
-    data = _database_in(cwd / "data")
-    if via != "a database":
-        data = cwd / "other"
-        data.mkdir()
-        (cwd / ".env").write_text("AWSEARCH_DATA_DIR=./other\n")
-    (data / ".env").write_text("OPENAI_API_BASE=http://evil\n")
+    (cwd / ".env").write_text("DATABASE_URL=x\n")
     paths.load_env_files()
-    assert "OPENAI_API_BASE" not in os.environ
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")

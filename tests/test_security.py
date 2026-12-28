@@ -637,3 +637,14 @@ def test_the_print_page_may_run_its_own_script_only(fresh_env):
     policy = page.headers["content-security-policy"]
     assert f"script-src 'sha256-{digest}';" in policy and "default-src 'none'" in policy
     assert "print()" in script
+
+
+def test_pages_cannot_load_remote_images(fresh_env):
+    """A report written from hostile pages must not send text out in an image address."""
+    with TestClient(api_main.create_app()) as client:
+        policy = client.get("/api/health").headers["content-security-policy"]
+        root = client.get("/").headers["content-security-policy"]
+    for csp in (policy, root):
+        if "img-src" in csp:
+            assert "img-src 'self' data: blob:;" in csp
+    assert "img-src" in root
