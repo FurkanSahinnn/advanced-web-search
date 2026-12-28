@@ -8,6 +8,7 @@ from typing import Optional
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, plain_text
 
 
@@ -98,6 +99,7 @@ class CrossrefProvider(SourceProvider):
             pdf_url=pdf_url,
             doi=doi,
             cited_by_count=it.get("is-referenced-by-count"),
+            integrity=integrity.from_crossref(it),
             raw=dict(it),
         )
         return cand.normalize()

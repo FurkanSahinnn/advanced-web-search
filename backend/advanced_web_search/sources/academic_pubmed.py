@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 from ..config import get_settings
 from ..utils.http import fetch_json, fetch_text
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, iso_date, plain_text
 
 _ESEARCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
@@ -104,30 +105,31 @@ class PubMedProvider(SourceProvider):
             return []
 
         result = data.get("result") or {}
-        abstracts = await self._abstracts(ids)
+        abstracts, notices = await self._details(ids)
         out: list[SourceCandidate] = []
         for uid in ids:
             r = result.get(uid)
             if not isinstance(r, dict):
                 continue
             try:
-                cand = self._map(uid, r, abstracts.get(uid))
+                cand = self._map(uid, r, abstracts.get(uid), notices.get(uid))
                 if cand is not None:
                     out.append(cand)
             except Exception:
                 continue
         return out
 
-    async def _abstracts(self, ids: list[str]) -> dict[str, str]:
-        """{pmid: abstract}. The summary endpoint has no abstracts, only efetch does."""
+    async def _details(self, ids: list[str]) -> tuple[dict[str, str], dict[str, dict]]:
+        """({pmid: abstract}, {pmid: integrity}), which the summary endpoint does not have."""
         params = {"db": "pubmed", "id": ",".join(ids), "retmode": "xml", **self._politeness()}
         try:
             xml = await fetch_text(f"{_EFETCH}?{urlencode(params)}")
-            return parse_abstracts(xml or "")
+            return parse_abstracts(xml or ""), integrity.from_pubmed_xml(xml or "")
         except Exception:
-            return {}
+            return {}, {}
 
-    def _map(self, uid: str, r: dict, abstract: Optional[str] = None) -> Optional[SourceCandidate]:
+    def _map(self, uid: str, r: dict, abstract: Optional[str] = None,
+             notices: Optional[dict] = None) -> Optional[SourceCandidate]:
         title = plain_text(r.get("title"))
 
         authors = [
@@ -165,6 +167,7 @@ class PubMedProvider(SourceProvider):
             abstract=abstract,
             doi=ids.get("doi") or None,
             is_oa=bool(pmcid),
+            integrity=integrity.merge(integrity.from_publication_types(r.get("pubtype")), notices),
             raw=raw,
         )
         return cand.normalize()

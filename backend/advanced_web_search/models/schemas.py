@@ -190,6 +190,14 @@ class ProjectOut(BaseModel):
 # Sources / scores / citations / report
 # --------------------------------------------------------------------------- #
 
+class SourceIntegrity(BaseModel):
+    """Whether the publisher retracted or corrected a work. ``checked`` false, or a null
+    status, means "not known", never "fine"."""
+    status: Optional[Literal["retracted", "corrected", "concern"]] = None
+    notice_url: Optional[str] = None
+    checked: bool = False
+
+
 class SourceOut(BaseModel):
     id: int
     subtopic_id: Optional[int] = None
@@ -205,6 +213,7 @@ class SourceOut(BaseModel):
     abstract: Optional[str] = None
     cited_by_count: Optional[int] = None
     is_oa: bool = False
+    integrity: SourceIntegrity = Field(default_factory=SourceIntegrity)
     score: Optional[ScoreBreakdown] = None
 
 

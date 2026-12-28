@@ -27,6 +27,7 @@ from ...db import repositories
 from ...llm.errors import reraise_blocking
 from ...llm.provider import chat_json
 from ...retrieval.evidence import UNTRUSTED_RULE, quote_untrusted
+from ...sources.integrity import status_of
 from ...utils.text import clean_text, truncate
 from ..events import emit, warn_llm
 from .common import CallBudget, as_list, traced
@@ -157,7 +158,8 @@ async def gap_analyzer(state: dict) -> dict:
 
         # --- kept-source count per subtopic ---
         counts: dict[Any, int] = {}
-        for s in ranked:
+        usable = [s for s in ranked if status_of(s.get("integrity")) != "retracted"]
+        for s in usable:
             for sid in s.get("subtopic_ids") or [s.get("subtopic_id")]:
                 counts[sid] = counts.get(sid, 0) + 1
 
@@ -235,7 +237,7 @@ async def gap_analyzer(state: dict) -> dict:
             and research_round == 1
             and not already_snowballed
         ):
-            academic_kept = [s for s in ranked if _is_academic(s)]
+            academic_kept = [s for s in usable if _is_academic(s)]
 
             def _score(s: dict) -> float:
                 try:

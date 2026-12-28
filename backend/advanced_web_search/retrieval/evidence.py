@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..sources.integrity import status_of
 from ..utils.aio import gather_limited
 from ..utils.text import clean_text, fold_text, truncate
 from . import vector_store
@@ -69,13 +70,34 @@ class Evidence:
         )
 
 
+_NOTICE_LABELS = {
+    "retracted": "RETRACTED", "concern": "EXPRESSION OF CONCERN", "corrected": "CORRECTED LATER",
+}
+
+
+def notice_rules(sources: list[dict]) -> str:
+    """How to handle the marked ones among the numbered ``sources``; "" without any."""
+    present = {status_of(s.get("integrity")) for s in sources}
+    rules = []
+    if "retracted" in present:
+        rules.append(
+            "Sources marked RETRACTED were withdrawn by their publisher. Do not support any "
+            "statement with them. Mention one only if the question is about that work or its "
+            "influence, and then say in the same sentence that it was retracted.")
+    if "concern" in present:
+        rules.append("Where you rely on a source marked EXPRESSION OF CONCERN, say that its "
+                     "publisher has expressed doubts about it.")
+    return "\n".join(rules)
+
+
 def _source_line(n: int, src: dict) -> str:
     host = ""
     try:
         host = (urlsplit(src.get("url") or "").hostname or "").removeprefix("www.")
     except ValueError:
         pass
-    parts = [truncate(clean_text(src.get("title")) or "(untitled)", 140),
+    status = status_of(src.get("integrity"))
+    parts = [_NOTICE_LABELS[status] if status else "", truncate(clean_text(src.get("title")) or "(untitled)", 140),
              truncate(clean_text(src.get("venue")), 60), (src.get("published_date") or "")[:10], host]
     return f"[{n}] " + " · ".join(p for p in parts if p)
 

@@ -14,8 +14,62 @@ from typing import Any
 from ...db import repositories
 from ...embeddings import reranker
 from ...scoring.ranker import score_sources
+from ...sources import integrity
 from ..events import emit
+from ..run_manager import load_json
 from .common import ensure_models, traced
+
+# What a notice does to a source's score. The source stays in the list, at the end of it:
+# dropping it silently would hide from the reader that it exists and was retracted.
+_INTEGRITY_FACTOR = {"retracted": 0.25, "concern": 0.6}
+# DOIs looked up per pass, best sources first.
+_MAX_LOOKUPS = 80
+
+
+async def _check_integrity(run_id: int, kept: list[dict]) -> None:
+    """Set ``integrity`` on the kept sources, asking the registers about their DOIs."""
+    try:
+        rows = {r["id"]: r for r in await asyncio.to_thread(repositories.get_sources, run_id)}
+    except Exception:
+        rows = {}
+    known: dict[int, dict] = {}
+    wanted: dict[int, str] = {}
+    for src in sorted(kept, key=lambda s: float(s.get("final_score") or 0), reverse=True):
+        stored = load_json((rows.get(src["id"]) or {}).get("integrity"))
+        # ``looked_up`` tells a finished lookup from what a connector mentioned in passing.
+        known[src["id"]] = stored
+        doi = integrity.doi_of_source(src)
+        if doi and not stored.get("looked_up") and len(wanted) < _MAX_LOOKUPS:
+            wanted[src["id"]] = doi
+    found = await integrity.look_up(wanted.values()) if wanted else {}
+    changed: dict[int, dict] = {}
+    for src in kept:
+        sid = src["id"]
+        rec = integrity.merge(known[sid] or None, integrity.from_title(src.get("title")))
+        if sid in wanted:
+            rec = integrity.merge(rec, found.get(wanted[sid])) or integrity.record()
+            rec = {**rec, "looked_up": bool(found.get(wanted[sid], {}).get("checked"))}
+        elif known[sid].get("looked_up"):
+            rec = {**(rec or integrity.record()), "looked_up": True}
+        src["integrity"] = rec
+        if rec and rec != known[sid]:
+            changed[sid] = rec
+    if changed:
+        await asyncio.to_thread(repositories.set_source_integrity, changed)
+    flagged = [s for s in kept if integrity.status_of(s["integrity"])]
+    if wanted or flagged:
+        emit("log", run_id, node="ranker",
+             message=f"checked {sum(1 for r in found.values() if r['checked'])} of {len(wanted)} "
+                     f"DOIs for retractions; {len(flagged)} kept source(s) have a notice")
+
+
+def _penalize(breakdown: dict, status: str | None) -> None:
+    factor = _INTEGRITY_FACTOR.get(status or "")
+    if factor is None:
+        return
+    breakdown["final_score"] = round(float(breakdown.get("final_score") or 0) * factor, 4)
+    breakdown["match_score"] = round(breakdown["final_score"] * 100)
+    breakdown["detail"] = {**(breakdown.get("detail") or {}), "integrity": status}
 
 
 def _dedup_by_id(cands: list[dict]) -> list[dict]:
@@ -78,6 +132,7 @@ async def ranker(state: dict) -> dict:
         groups.setdefault(c.get("subtopic_id"), []).append(c)
 
     kept_list: list[dict] = []
+    scored: list[tuple[Any, dict]] = []  # (subtopic id, result)
     errors: list[str] = []
     scored_any = False
     # Per-subtopic absolute rerank confidence (mean of the top-k sources'
@@ -120,26 +175,40 @@ async def ranker(state: dict) -> dict:
             top = abs_vals[:3]
             rerank_confidence[str(subtopic_id)] = round(sum(top) / len(top), 4)
 
-        # index group by source id for merge
-        by_id = {c.get("id"): c for c in group}
+        scored += [(subtopic_id, r) for r in results]
 
-        for r in results:
-            source_id = r.get("source_id")
-            breakdown = r.get("breakdown") or {}
-            if source_id is not None:
-                try:
-                    await asyncio.to_thread(repositories.upsert_score, source_id, breakdown)
-                except Exception:
-                    pass
-            kept = bool(breakdown.get("kept", True))
-            emit("source_scored", run_id, node="ranker",
-                 source_id=source_id, score=breakdown, kept=kept)
-            if kept:
-                base = dict(by_id.get(source_id) or {})
-                base.update(breakdown)
-                base["id"] = source_id
-                base["subtopic_id"] = subtopic_id
-                kept_list.append(base)
+    by_id = {c.get("id"): c for c in candidates}
+    for subtopic_id, r in scored:
+        breakdown = r.get("breakdown") or {}
+        if breakdown.get("kept", True):
+            base = dict(by_id.get(r.get("source_id")) or {})
+            base.update(breakdown)
+            base["id"] = r.get("source_id")
+            base["subtopic_id"] = subtopic_id
+            kept_list.append(base)
+
+    # Before the scores are shown, because a retraction changes them.
+    try:
+        await _check_integrity(run_id, [s for s in kept_list if s["id"] is not None])
+    except Exception as exc:
+        errors.append(f"ranker: checking for retractions failed: {exc}")
+    notices = {s["id"]: s.get("integrity") for s in kept_list}
+    for s in kept_list:
+        _penalize(s, integrity.status_of(s.get("integrity")))
+    kept_list.sort(key=lambda s: integrity.status_of(s.get("integrity")) == "retracted")
+
+    for _, r in scored:
+        source_id = r.get("source_id")
+        breakdown = r.get("breakdown") or {}
+        rec = notices.get(source_id)
+        _penalize(breakdown, integrity.status_of(rec))
+        if source_id is not None:
+            try:
+                await asyncio.to_thread(repositories.upsert_score, source_id, breakdown)
+            except Exception:
+                pass
+        emit("source_scored", run_id, node="ranker", source_id=source_id, score=breakdown,
+             kept=bool(breakdown.get("kept", True)), integrity=integrity.public(rec))
 
     # Surface a silent quality collapse: if scoring ran the reranker but it had
     # degraded to lexical mode, the dominant 0.40 relevance signal was just

@@ -204,7 +204,7 @@ def _bibtex_entry(src: dict, i: int, used_keys: set[str]) -> str:
     url = _s(src.get("url")) or _s(src.get("pdf_url"))
     if url:
         fields.append(("url", _bib_verbatim(url)))
-    note_bits = [b for b in (_s(src.get("provider")), _s(src.get("kind"))) if b]
+    note_bits = [b for b in (_integrity_note(src), _s(src.get("provider")), _s(src.get("kind"))) if b]
     if note_bits:
         fields.append(("note", _bib_escape(" / ".join(note_bits))))
 
@@ -257,6 +257,8 @@ def _ris_record(src: dict) -> str:
     abstract = _ris_clean(src.get("abstract"))
     if abstract:
         lines.append(f"AB  - {abstract}")
+    if note := _integrity_note(src):
+        lines.append(f"N1  - {_ris_clean(note)}")
     lines.append("ER  - ")
     return "\n".join(lines)
 
@@ -314,6 +316,8 @@ def _csl_item(src: dict, i: int) -> dict:
     abstract = _s(src.get("abstract"))
     if abstract:
         item["abstract"] = abstract
+    if note := _integrity_note(src):
+        item["note"] = note
     return item
 
 
@@ -362,14 +366,35 @@ def _md_escape(text: str) -> str:
     return _MD_SPECIAL.sub(r"\\\1", text)
 
 
+_NOTICES = {
+    "retracted": "GERİ ÇEKİLDİ / RETRACTED", "concern": "ENDİŞE BİLDİRİMİ / EXPRESSION OF CONCERN",
+    "corrected": "DÜZELTME YAYIMLANDI / CORRECTED",
+}
+
+
+def _integrity_note(src: dict) -> str:
+    """"" or e.g. "RETRACTED (https://doi.org/...)" for a source with a notice."""
+    raw = (src or {}).get("integrity")
+    try:
+        raw = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return ""
+    label = _NOTICES.get(raw.get("status") or "") if isinstance(raw, dict) else None
+    if not label:
+        return ""
+    url = re.sub(r"\s+", "%20", _s(raw.get("notice_url")))
+    return f"{label} ({url})" if url.startswith(("http://", "https://")) else label
+
+
 def _reference_markdown(src: dict) -> str:
     text, link = _reference_parts(src)
+    note = _integrity_note(src)
     # <...> keeps parentheses, underscores and a trailing dot inside the link.
     if link.startswith(("http://", "https://")):
         link = "<" + link.replace("<", "%3C").replace(">", "%3E") + ">"
     else:
         link = _md_escape(link)
-    return f"{_md_escape(text)} {link}".strip()
+    return (f"**{_md_escape(note)}** " if note else "") + f"{_md_escape(text)} {link}".strip()
 
 
 def _reference_html(src: dict) -> str:
@@ -377,7 +402,8 @@ def _reference_html(src: dict) -> str:
     shown = _html.escape(link, quote=True)
     if link.startswith(("http://", "https://")):
         shown = f'<a href="{shown}">{shown}</a>'
-    return f"{_html.escape(text)} {shown}".strip()
+    note = _html.escape(_integrity_note(src))
+    return (f"<strong>{note}</strong> " if note else "") + f"{_html.escape(text)} {shown}".strip()
 
 
 # --------------------------------------------------------------------------- #

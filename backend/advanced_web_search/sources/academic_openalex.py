@@ -9,6 +9,7 @@ from typing import Optional
 from ..config import get_settings
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, bare_doi, iso_date, plain_text
 
 
@@ -103,6 +104,7 @@ def map_work(r: dict, *, provider: str) -> Optional[SourceCandidate]:
         doi=doi,
         cited_by_count=r.get("cited_by_count"),
         is_oa=bool(open_access.get("is_oa")),
+        integrity=integrity.from_openalex(r),
         # The index repeats the abstract word by word; it is by far the largest field.
         raw={k: v for k, v in r.items() if k != "abstract_inverted_index"},
     ).normalize()

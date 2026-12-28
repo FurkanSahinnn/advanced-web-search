@@ -12,6 +12,7 @@ from ..config import language_name
 from ..db import repositories
 from ..graph import runner
 from ..graph.nodes.common import text_limit
+from ..graph.run_manager import load_json
 from ..llm.errors import LLMError
 from ..llm.provider import chat
 from ..models.schemas import (
@@ -24,6 +25,7 @@ from ..models.schemas import (
 )
 from ..retrieval import vector_store
 from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
+from ..sources import integrity
 from ..utils.text import detect_language
 from .routes_projects import _run_out
 from .streaming import event_stream, resume_options
@@ -130,6 +132,8 @@ async def ask_run(run_id: int, body: AskRequest) -> AskAnswerOut:
         except Exception:
             row = None
         titles[sid] = (row or {}).get("title") or ""
+        if integrity.status_of(load_json((row or {}).get("integrity"))) == "retracted":
+            titles[sid] = f"RETRACTED by its publisher: {titles[sid]}"
     context, order_sids = excerpts_by_source(
         hits, titles, text_limit("synthesizer", _ASK_CONTEXT_CHARS)
     )

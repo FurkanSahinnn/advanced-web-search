@@ -91,6 +91,7 @@ class SourceCandidate:
     cited_by_count: Optional[int] = None
     is_oa: bool = False
     venue_quartile: Optional[str] = None   # Q1..Q4 if known (authority signal)
+    integrity: Optional[dict] = None       # retracted/corrected?, see sources/integrity.py
     raw: dict = dataclasses.field(default_factory=dict)
     # transient retrieval signals (not persisted directly)
     retrieval_score: float = 0.0           # provider/RRF relevance hint [0,1]

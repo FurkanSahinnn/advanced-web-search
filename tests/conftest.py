@@ -334,6 +334,10 @@ async def _fake_fetch_text(url, *, headers=None, retries=2, timeout=25.0):
     )
 
 
+async def _fake_fetch_json(url, **kw):
+    return None
+
+
 async def _fake_fetch_bytes(url, *, headers=None, retries=2, max_bytes=8_000_000):
     return b"%PDF-1.4 fake pdf bytes"
 
@@ -457,6 +461,12 @@ def patch_seams(monkeypatch):
     for module in (embedder, reranker):
         monkeypatch.setattr(module, "is_loaded", lambda: True)
         monkeypatch.setattr(module, "load", lambda: True)
+
+    # Retraction lookups: no register answers
+    from advanced_web_search.sources import integrity
+
+    monkeypatch.setattr(integrity, "fetch_json", _fake_fetch_json)
+    monkeypatch.setattr(integrity, "_cache", {})
 
     # HTTP
     monkeypatch.setattr(researcher_node, "fetch_text", _fake_fetch_text)

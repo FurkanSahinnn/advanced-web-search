@@ -33,6 +33,7 @@ from ..models.schemas import (
     SourceOut,
     SubtopicOut,
 )
+from ..sources import integrity
 
 router = APIRouter(tags=["projects"])
 
@@ -130,6 +131,7 @@ def source_out(row: dict) -> SourceOut:
         abstract=row.get("abstract"),
         cited_by_count=row.get("cited_by_count"),
         is_oa=bool(row.get("is_oa")),
+        integrity=integrity.public(load_json(row.get("integrity"))),
         score=score,
     )
 

@@ -14,6 +14,7 @@ import sqlite3
 import uuid
 from typing import Any, Iterable, Optional
 
+from ..sources import integrity
 from .database import get_conn, run_in_tx, tx, vec_available
 
 
@@ -499,6 +500,7 @@ def upsert_source(run_id: int, cand: dict) -> int:
     """
     authors = json.dumps(cand.get("authors") or [], ensure_ascii=False)
     raw = json.dumps(cand.get("raw") or {}, ensure_ascii=False)[:200_000]
+    notices = cand.get("integrity")
 
     def _do(c: sqlite3.Connection) -> int:
         existing = c.execute(
@@ -513,6 +515,9 @@ def upsert_source(run_id: int, cand: dict) -> int:
             for k in ("abstract", "full_text"):
                 if len(cand.get(k) or "") > len(existing[k] or ""):
                     changes[k] = cand[k]
+            if notices:
+                both = integrity.merge(json.loads(existing["integrity"] or "null"), notices)
+                changes["integrity"] = json.dumps(both)
             if json.loads(existing["authors"] or "[]") == [] and cand.get("authors"):
                 changes["authors"] = authors
             if changes:
@@ -522,17 +527,24 @@ def upsert_source(run_id: int, cand: dict) -> int:
         cur = c.execute(
             """INSERT INTO sources(run_id, subtopic_id, canonical_id, kind, provider, title,
                authors, venue, published_date, url, pdf_url, abstract, full_text,
-               cited_by_count, is_oa, raw)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               cited_by_count, is_oa, raw, integrity)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, cand.get("subtopic_id"), cand["canonical_id"], cand.get("kind", "web"),
              cand.get("provider"), cand.get("title"), authors, cand.get("venue"),
              cand.get("published_date"), cand.get("url"), cand.get("pdf_url"),
              cand.get("abstract"), cand.get("full_text"), cand.get("cited_by_count"),
-             1 if cand.get("is_oa") else 0, raw),
+             1 if cand.get("is_oa") else 0, raw, json.dumps(notices) if notices else None),
         )
         return int(cur.lastrowid)
 
     return run_in_tx(_do)
+
+
+def set_source_integrity(records: dict[int, dict]) -> None:
+    """{source id: integrity record}"""
+    with tx() as c:
+        c.executemany("UPDATE sources SET integrity=? WHERE id=?",
+                      [(json.dumps(rec), sid) for sid, rec in records.items()])
 
 
 def set_source_fulltext(source_id: int, full_text: str) -> None:

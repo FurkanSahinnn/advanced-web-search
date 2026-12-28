@@ -7,6 +7,7 @@ from typing import Optional
 
 from ..utils.http import fetch_json
 from ..utils.text import clean_text
+from . import integrity
 from .base import SourceCandidate, SourceProvider, iso_date, plain_text
 
 
@@ -102,6 +103,7 @@ class EuropePmcProvider(SourceProvider):
             doi=doi,
             cited_by_count=r.get("citedByCount"),
             is_oa=(r.get("isOpenAccess") == "Y"),
+            integrity=integrity.from_europepmc(r),
             raw=dict(r),
         )
         return cand.normalize()

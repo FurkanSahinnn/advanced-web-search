@@ -24,10 +24,11 @@ from ...config import (
 from ...db import repositories
 from ...llm.errors import LLMError, reraise_blocking
 from ...llm.provider import chat, chat_json, chat_stream
-from ...retrieval.evidence import UNTRUSTED_RULE, Evidence, gather_evidence
+from ...retrieval.evidence import UNTRUSTED_RULE, Evidence, gather_evidence, notice_rules
+from ...sources.integrity import status_of
 from ...utils.aio import gather_limited
-from ...utils.text import detect_language
-from ..events import emit, warn_llm
+from ...utils.text import detect_language, truncate
+from ..events import emit, warn, warn_llm
 from .common import CallBudget, as_list, is_local, text_limit, traced
 
 # Reports in further languages written at the same time.
@@ -156,6 +157,8 @@ def _report_prompt(
         listed = ", ".join(f"Q{n}" for n in evidence.uncovered)
         parts.append(f"No excerpt was found for {listed}. State this gap in the report unless "
                      "an excerpt listed under another question answers it.")
+    if rules := notice_rules(evidence.sources):
+        parts.append(rules)
     if removed:
         parts.append("These sources were REMOVED because their pages no longer exist. Do not "
                      "use or mention them:\n" + "\n".join(f"- {t}" for t in removed))
@@ -409,6 +412,8 @@ async def synthesizer(state: dict) -> dict:
             "citations": cl_citations,
         })
 
+    _warn_about_retractions(numbered, persisted_claims, list(markdown_by_lang.values()))
+
     # --- metrics ---
     # comprehensiveness = fraction of approved subtopics with >=1 kept source; a parent
     # question is covered through its sub-questions
@@ -487,6 +492,28 @@ async def synthesizer(state: dict) -> dict:
     if errors:
         out["errors"] = errors
     return out
+
+
+def _warn_about_retractions(
+    numbered: list[dict], claims: list[dict], reports: list[str]
+) -> None:
+    """Tell the reader when the report cites a work that was retracted."""
+    retracted = {
+        n: s for n, s in enumerate(numbered, 1) if status_of(s.get("integrity")) == "retracted"
+    }
+    cited = {n for n in retracted if any(f"[{n}]" in md for md in reports)}
+    cited |= {c["n"] for cl in claims for c in cl["citations"] if c["n"] in retracted}
+    if not cited:
+        return
+    alone = sum(
+        1 for cl in claims
+        if cl["citations"] and all(c["n"] in retracted for c in cl["citations"])
+    )
+    names = "; ".join(f"[{n}] {truncate(retracted[n].get('title') or '', 100)}" for n in sorted(cited))
+    message = f"The report cites work that was retracted: {names}."
+    if alone:
+        message += f" {alone} claim(s) have no other source."
+    warn("retracted", message, node="synthesizer", note=message)
 
 
 _QUESTION_LABEL = re.compile(
