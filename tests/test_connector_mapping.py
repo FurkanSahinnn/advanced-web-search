@@ -228,3 +228,23 @@ def test_plain_text():
     assert base.plain_text("&lt;p&gt;a &amp;amp; b&lt;/p&gt;") == "a &amp; b"
     assert base.plain_text("p < 0.05 and x > 3") == "p < 0.05 and x > 3"
     assert base.plain_text("") is None and base.plain_text(None) is None
+
+
+async def test_arxiv_applies_the_period_to_every_word(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from advanced_web_search.sources import academic_arxiv
+    from advanced_web_search.sources.scope import Scope
+
+    asked = []
+
+    async def _fetch(url, **_):
+        asked.append(parse_qs(urlsplit(url).query)["search_query"][0])
+
+    monkeypatch.setattr(academic_arxiv, "fetch_text", _fetch)
+    provider = next(v for v in vars(academic_arxiv).values()
+                    if isinstance(v, type) and v.__module__ == academic_arxiv.__name__)()
+    await provider.search("four day week", scope=Scope.of({"since": "2024-01-01"}))
+    await provider.search("four day week")
+    assert asked[0].startswith("(all:four day week) AND submittedDate:[20240101")
+    assert asked[1] == "all:four day week"
