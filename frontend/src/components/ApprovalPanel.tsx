@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Plus, Trash2, GripVertical } from "lucide-react";
 import type { ApprovalDecision, SubtopicEdit, SubtopicOut } from "../lib/types";
+import { errorText } from "../lib/errors";
 import { useLang } from "../lib/i18n";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -45,6 +46,7 @@ export function ApprovalPanel({
   const [rows, setRows] = useState<Row[]>(initial);
   const [extra, setExtra] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [nextId, setNextId] = useState(-1);
 
   const update = (id: number, patch: Partial<Row>) =>
@@ -64,6 +66,7 @@ export function ApprovalPanel({
 
   const submit = async () => {
     setSubmitting(true);
+    setError(null);
     try {
       const approved_subtopics: SubtopicEdit[] = rows
         .filter((r) => r.question.trim().length > 0)
@@ -78,6 +81,8 @@ export function ApprovalPanel({
         approved_subtopics,
         extra_instructions: extra.trim() || undefined,
       });
+    } catch (e) {
+      setError(errorText(e, t));
     } finally {
       setSubmitting(false);
     }
@@ -142,7 +147,7 @@ export function ApprovalPanel({
                     variant="ghost"
                     size="icon"
                     onClick={() => remove(r.id)}
-                    aria-label="remove"
+                    aria-label={t("common.delete")}
                     className="h-8 w-8 text-[var(--color-faint)] hover:text-[var(--color-danger)]"
                   >
                     <Trash2 size={15} />
@@ -171,7 +176,18 @@ export function ApprovalPanel({
       </div>
 
       <div className="flex items-center justify-between gap-3 border-t border-[var(--color-border)] px-4 py-3">
-        <span className="text-xs text-[var(--color-muted)]">{keptCount} ✓</span>
+        {error ? (
+          <span
+            role="alert"
+            className="min-w-0 break-words text-xs text-[var(--color-danger)]"
+          >
+            {error}
+          </span>
+        ) : (
+          <span className="text-xs text-[var(--color-muted)]">
+            {keptCount} ✓
+          </span>
+        )}
         <Button onClick={submit} disabled={submitting || keptCount === 0}>
           {submitting && <Spinner size={15} className="text-current" />}
           {submitting ? t("approval.submitting") : t("approval.submit")}

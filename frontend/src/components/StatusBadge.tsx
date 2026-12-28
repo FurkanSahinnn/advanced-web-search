@@ -2,9 +2,13 @@ import { Badge, type BadgeProps } from "./ui/badge";
 import { useLang } from "../lib/i18n";
 
 const VARIANT: Record<string, BadgeProps["variant"]> = {
+  created: "default",
+  planning: "info",
   queued: "default",
   running: "info",
   awaiting_approval: "warn",
+  paused: "warn",
+  done: "good",
   completed: "good",
   finished: "good",
   error: "danger",

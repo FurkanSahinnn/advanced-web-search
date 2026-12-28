@@ -244,7 +244,7 @@ export function RepoCard({
           {SIGNAL_KEYS.map((k) => (
             <MiniBar
               key={k}
-              label={k}
+              label={t(`repo.signal.${k}`)}
               value={Number(card.score?.[k] ?? 0)}
             />
           ))}

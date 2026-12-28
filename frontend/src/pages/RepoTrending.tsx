@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { RefreshCw, TrendingUp } from "lucide-react";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
+import { errorText } from "../lib/errors";
 import { useLang } from "../lib/i18n";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
+import { NoModelBanner } from "../components/NoModelBanner";
 
 export function RepoTrending() {
   const { t, lang } = useLang();
@@ -27,7 +29,7 @@ export function RepoTrending() {
       });
       nav(`/repos/${search.id}`);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t("common.error"));
+      setError(errorText(e, t));
       setLoading(false);
     }
   };
@@ -48,15 +50,20 @@ export function RepoTrending() {
         </div>
       </div>
 
+      <NoModelBanner className="mb-4" />
+
       <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
         <div className="grid grid-cols-2 gap-2">
           <Input
-            placeholder={t("repo.language")}
+            aria-label={t("repo.programmingLanguage")}
+            placeholder={t("repo.programmingLanguage")}
             value={language}
             onChange={(e) => setLanguage(e.target.value)}
           />
           <Input
             type="number"
+            min={0}
+            aria-label={t("repo.minStars")}
             placeholder={t("repo.minStars")}
             value={minStars}
             onChange={(e) => setMinStars(e.target.value)}

@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, X, Terminal, ChevronDown, ChevronUp } from "lucide-react";
+import { cn } from "../lib/cn";
 import { api } from "../lib/api";
 import { useRunStream } from "../lib/sse";
 import type { RunStatus } from "../lib/sse";
 import { useLang } from "../lib/i18n";
+import { useModelReadiness } from "../lib/readiness";
+import { useUsesPlan } from "../lib/usage";
 import type {
   ApprovalDecision,
   CitationVerdict,
@@ -16,6 +19,8 @@ import type {
 import { AgentTrace } from "../components/AgentTrace";
 import { TerminalLog } from "../components/TerminalLog";
 import { NoModelBanner } from "../components/NoModelBanner";
+import { RunRecovery } from "../components/RunRecovery";
+import { RunWarnings } from "../components/RunWarnings";
 import { ExportMenu } from "../components/ExportMenu";
 import { TopicGraph } from "../components/TopicGraph";
 import { ApprovalPanel } from "../components/ApprovalPanel";
@@ -36,6 +41,7 @@ export function Research() {
   const { projectId } = useParams<{ projectId: string }>();
   const { t } = useLang();
   const nav = useNavigate();
+  const readiness = useModelReadiness();
 
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -71,6 +77,7 @@ export function Research() {
   }, [projectId]);
 
   const stream = useRunStream(runId);
+  const usesPlan = useUsesPlan(detail?.latest_run?.config);
 
   // Clear the local "cancelling" flag once the run actually reports cancelled.
   useEffect(() => {
@@ -225,11 +232,24 @@ export function Research() {
   // parked at the approval interrupt.
   const isActive =
     isStreaming ||
+    stream.status === "queued" ||
     stream.status === "awaiting_approval" ||
     effectiveStatus === "running" ||
     effectiveStatus === "awaiting_approval";
   const isCancelled =
     stream.status === "cancelled" || effectiveStatus === "cancelled";
+  const isPaused = effectiveStatus === "paused";
+  const hasFailed = effectiveStatus === "error";
+  // The stream replays the reason; until it does, the stored one will do.
+  const storedRun = detail?.latest_run;
+  const pause = isPaused
+    ? (stream.pause ?? {
+        reason: storedRun?.pause_reason ?? "interrupted",
+        message: storedRun?.pause_message ?? "",
+        provider: storedRun?.pause_provider ?? null,
+        resume_at: storedRun?.resume_at ?? null,
+      })
+    : null;
 
   // Resolve the console's open state (user toggle wins; else follow activity).
   const consoleIsOpen = consoleOpen ?? isActive;
@@ -271,7 +291,7 @@ export function Research() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] flex-col">
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col max-lg:overflow-y-auto">
       {/* Header */}
       <div className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-2.5">
         <Button
@@ -290,7 +310,17 @@ export function Research() {
             {rootQuery}
           </p>
         </div>
-        {isStreaming && <Spinner size={15} />}
+        {stream.connection === "reconnecting" ? (
+          <span
+            role="status"
+            className="flex items-center gap-1.5 text-xs text-[var(--color-warn)]"
+          >
+            <Spinner size={14} className="text-current" />
+            <span className="max-sm:sr-only">{t("research.reconnecting")}</span>
+          </span>
+        ) : (
+          isStreaming && <Spinner size={15} />
+        )}
         <StatusBadge status={effectiveStatus} />
         <ExportMenu
           runId={runId}
@@ -311,18 +341,30 @@ export function Research() {
         )}
       </div>
 
-      <NoModelBanner />
-
-      {(stream.error || effectiveStatus === "error") && (
-        <div className="border-b border-[var(--color-danger)] bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-4 py-2 text-xs text-[var(--color-danger)]">
-          <span className="font-semibold">{t("run.error")}:</span>{" "}
-          {stream.error ?? detail?.latest_run?.error ?? t("common.error")}
+      {/* A finished report is readable without a model, and the recovery panel
+          covers a stopped run. */}
+      {isActive && !readiness.usable && (
+        <div className="shrink-0 border-b border-[var(--color-border)] px-4 py-2 empty:hidden">
+          <NoModelBanner />
         </div>
       )}
+      {runId != null && (pause || hasFailed) && (
+        <RunRecovery
+          onResume={(body) => api.resume(runId, body)}
+          pause={pause}
+          error={stream.error ?? storedRun?.error ?? null}
+          onResumed={stream.reopen}
+        />
+      )}
+      <RunWarnings warnings={stream.warnings} />
 
       {/* 3-region layout — resizable columns (drag the dividers) */}
       <div
-        className="flex min-h-0 flex-1 flex-col lg:flex-row"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col lg:flex-row",
+          // On a small screen the panel above would squeeze these to nothing.
+          (pause || hasFailed) && "max-lg:min-h-[85vh] max-lg:shrink-0",
+        )}
         style={
           {
             "--left-w": `${left.size}px`,
@@ -335,7 +377,11 @@ export function Research() {
           <div className="border-b border-[var(--color-border)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
             {t("research.trace")}
           </div>
-          <AgentTrace events={traceEvents} activeNode={stream.activeNode} />
+          <AgentTrace
+            events={traceEvents}
+            activeNode={stream.activeNode}
+            usesPlan={usesPlan}
+          />
         </aside>
 
         <ResizeHandle

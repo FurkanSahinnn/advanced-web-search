@@ -11,16 +11,20 @@ import type {
   RepoSearchDetail,
 } from "../lib/types";
 import { useLang } from "../lib/i18n";
+import { usageText, useUsesPlan } from "../lib/usage";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { StatusBadge } from "../components/StatusBadge";
 import { RepoGrid } from "../components/RepoCard";
 import { RepoTrace } from "../components/RepoTrace";
+import { RunRecovery } from "../components/RunRecovery";
+import { RunWarnings } from "../components/RunWarnings";
 
 export function RepoResults() {
   const { searchId } = useParams<{ searchId: string }>();
   const sid = Number(searchId);
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const usesPlan = useUsesPlan();
 
   const [detail, setDetail] = useState<RepoSearchDetail | null>(null);
   const [saveTarget, setSaveTarget] = useState<RepoCardOut | null>(null);
@@ -108,14 +112,18 @@ export function RepoResults() {
         )}
         <div className="ml-auto flex items-center gap-2">
           {stream.cost && stream.cost.calls > 0 && (
-            <span className="text-xs text-[var(--color-faint)]">
-              {stream.cost.total_tokens.toLocaleString()} tok · $
-              {stream.cost.cost_usd.toFixed(4)}
+            <span className="text-xs text-[var(--color-muted)]">
+              {usageText(stream.cost, usesPlan, lang, t)}
             </span>
           )}
           {running && (
-            <Button variant="danger" size="sm" onClick={cancel}>
-              <X size={14} />
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={cancel}
+              aria-label={t("run.cancel")}
+            >
+              <X size={14} aria-hidden />
             </Button>
           )}
           <a href={repoExportUrl(sid, "markdown")} download>
@@ -132,6 +140,22 @@ export function RepoResults() {
           </a>
         </div>
       </div>
+
+      {effectiveStatus === "error" && (
+        <div className="mb-4 overflow-hidden rounded-[var(--radius)] border border-[var(--color-border)] *:border-b-0">
+          <RunRecovery
+            onResume={(body) => api.resumeRepoSearch(sid, body)}
+            pause={null}
+            error={stream.error ?? detail?.error ?? null}
+            onResumed={stream.reopen}
+          />
+        </div>
+      )}
+      {stream.warnings.length > 0 && (
+        <div className="mb-4 *:border-b-0 *:px-0 *:py-0">
+          <RunWarnings warnings={stream.warnings} />
+        </div>
+      )}
 
       <div className="mb-4">
         <RepoTrace events={traceEvents} activeNode={stream.activeNode} />
@@ -165,7 +189,7 @@ export function RepoResults() {
           <Spinner size={16} />
           {t("repo.searching")}
         </div>
-      ) : mergedCards.length === 0 ? (
+      ) : mergedCards.length === 0 && effectiveStatus === "error" ? null : mergedCards.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--color-faint)]">
           {t("repo.noResults")}
         </p>
