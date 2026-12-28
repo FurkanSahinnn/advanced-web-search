@@ -16,7 +16,7 @@ import json
 import re
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sse_starlette.sse import EventSourceResponse
 
@@ -37,18 +37,11 @@ from ..models.schemas import (
     RepoSearchCreate,
     RepoSearchDetail,
     RepoSearchOut,
+    ResumeRequest,
 )
 from ..retrieval import vector_store
 from ..utils.text import detect_language, truncate
-
-try:
-    import orjson
-
-    def _dumps(obj) -> str:
-        return orjson.dumps(obj).decode("utf-8")
-except Exception:  # pragma: no cover
-    def _dumps(obj) -> str:
-        return json.dumps(obj, ensure_ascii=False, default=str)
+from .streaming import event_stream, resume_options
 
 _ASK_TOP_K = 6
 _ASK_CHUNK_CHARS = 900
@@ -167,18 +160,15 @@ def repo_collection_out(row: dict, with_items: bool = False) -> RepoCollectionOu
 
 @router.post("/repo/searches")
 async def create_repo_search(body: RepoSearchCreate) -> dict:
+    """Create a search and start it. The depth applies to this search only."""
     if body.mode == "search" and not (body.query or "").strip():
         raise HTTPException(status_code=422, detail="a query is required for smart search")
-    filters = dict(body.filters or {})
-    if body.depth:
-        # A per-search depth override is stored as a persisted setting so the
-        # runner's preset resolution picks it up (matches the research depth flow).
-        await asyncio.to_thread(repositories.set_setting, "repo_depth", str(body.depth))
     sid = await asyncio.to_thread(
         repositories.create_repo_search,
-        mode=body.mode, query=(body.query or None), filters=filters or None,
-        ui_language=body.ui_language,
+        mode=body.mode, query=(body.query or None), filters=dict(body.filters or {}) or None,
+        ui_language=body.ui_language, config={"depth": body.depth} if body.depth else None,
     )
+    repo_runner.start(sid)
     row = await asyncio.to_thread(repositories.get_repo_search, sid, False)
     return {"search": repo_search_out(row)}
 
@@ -192,7 +182,7 @@ async def get_trending(
     """Convenience: create a fresh ``mode='trending'`` search for given filters.
 
     Trending is a browse view with a manual refresh (no polling); each call mints
-    a new search the client then streams.
+    and starts a new search the client then streams.
     """
     filters: dict[str, Any] = {}
     if language:
@@ -203,6 +193,7 @@ async def get_trending(
         repositories.create_repo_search,
         mode="trending", query=None, filters=filters or None, ui_language=ui_language,
     )
+    repo_runner.start(sid)
     row = await asyncio.to_thread(repositories.get_repo_search, sid, False)
     return {"search": repo_search_out(row)}
 
@@ -222,15 +213,20 @@ async def get_repo_search(search_id: int) -> RepoSearchDetail:
 
 
 @router.get("/repo/searches/{search_id}/stream")
-async def stream_repo_search(search_id: int) -> EventSourceResponse:
-    async def gen():
-        try:
-            async for ev in repo_runner.run_repo_stream(search_id):
-                yield {"data": _dumps(ev)}
-        except asyncio.CancelledError:
-            return
+async def stream_repo_search(
+    request: Request, search_id: int, after: int = Query(default=0, ge=0)
+) -> EventSourceResponse:
+    """The search's events after ``after``, stored and live, until it ends."""
+    if not await asyncio.to_thread(repositories.get_repo_search, search_id, False):
+        raise HTTPException(status_code=404, detail="search not found")
+    return event_stream(request, lambda seq: repo_runner.follow(search_id, seq), after)
 
-    return EventSourceResponse(gen(), ping=15000)
+
+@router.post("/repo/searches/{search_id}/resume", response_model=RepoSearchOut)
+async def resume_repo_search(search_id: int, body: ResumeRequest | None = None) -> RepoSearchOut:
+    """Run a failed search again, optionally with another model backend."""
+    await repo_runner.resume(search_id, **resume_options(body))
+    return repo_search_out(await asyncio.to_thread(repositories.get_repo_search, search_id, False))
 
 
 @router.post("/repo/searches/{search_id}/cancel")
@@ -241,7 +237,7 @@ async def cancel_repo_search(search_id: int) -> dict:
 
 @router.delete("/repo/searches/{search_id}")
 async def delete_repo_search(search_id: int) -> dict:
-    await asyncio.to_thread(repositories.delete_repo_search, search_id)
+    await repo_runner.delete(search_id)
     return {"ok": True}
 
 

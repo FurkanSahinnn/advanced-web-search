@@ -13,15 +13,18 @@ import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import advanced_web_search
 
 from ..config import get_settings
 from ..db import database
+from ..graph import builder, runner
+from ..graph.repo import runner as repo_runner
+from ..graph.run_manager import RunNotFoundError, RunStateError, manager
 from ..utils import http
 from .routes_export import router as export_router
 from .routes_projects import router as projects_router
@@ -72,9 +75,16 @@ async def _lifespan(app: FastAPI):
     the database and the HTTP clients still work.
     """
     await asyncio.to_thread(database.init_db)
+    if manager.lock_data_dir():
+        await runner.recover()
+        await repo_runner.recover()
+    else:
+        log.warning("another server uses this data directory; leaving its runs alone")
     try:
         yield
     finally:
+        await manager.shutdown()
+        await builder.reset()
         try:
             await http.close_client()
         except Exception as exc:  # e.g. a client bound to an already closed loop
@@ -127,6 +137,14 @@ def create_app(bind_host: str | None = None) -> FastAPI:
         allowed_hosts=allowed_hosts_from_env(),
     )
     app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.exception_handler(RunNotFoundError)
+    async def not_found(request: Request, exc: RunNotFoundError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(RunStateError)
+    async def wrong_state(request: Request, exc: RunStateError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.get("/api/health")
     async def health() -> dict:

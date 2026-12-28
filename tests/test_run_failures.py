@@ -9,6 +9,7 @@ import pytest
 
 from advanced_web_search.db import repositories
 from advanced_web_search.graph import runner
+from advanced_web_search.graph.run_manager import EventLog
 from advanced_web_search.llm.errors import LLMError
 from advanced_web_search.utils.aio import gather_or_cancel
 
@@ -60,33 +61,35 @@ def streams(*attempts):
     ("planner", "chat_json"), ("moderator", "chat_json"), ("researcher", "chat_json"),
     ("verifier", "chat_json"), ("synthesizer", "chat_json"),
 ])
-async def test_a_blocking_failure_ends_the_run_with_its_reason(start, monkeypatch, name, attr):
+async def test_a_blocking_failure_pauses_the_run_with_its_reason(start, monkeypatch, name, attr):
     monkeypatch.setattr(node[name], attr, failing(SIGNED_OUT))
     run_id = start(depth="standard")
     events = await run(run_id)
     row = repositories.get_run(run_id)
-    assert (row["status"], row["error"]) == ("error", "Please sign in again.")
-    assert events[-1]["type"] == "error"
+    assert (row["status"], row["error"]) == ("paused", None)
+    assert (row["pause_reason"], row["pause_message"]) == ("auth", "Please sign in again.")
+    assert events[-1]["type"] == "run_paused"
     assert events[-1]["data"] == {
-        "message": "Please sign in again.", "kind": "auth", "provider": "claude", "resets_at": None,
+        "reason": "auth", "message": "Please sign in again.", "provider": "claude",
+        "resume_at": None,
     }
-    assert not of(events, "run_finished")
+    assert not of(events, "run_finished") and not of(events, "error")
 
 
 async def test_blocking_failure_in_the_gap_analysis(start, monkeypatch):
     monkeypatch.setattr(node["gap"], "chat_json", failing(SIGNED_OUT))
     run_id = start(depth="deep")
     await run(run_id)
-    assert repositories.get_run(run_id)["status"] == "error"
+    assert repositories.get_run(run_id)["status"] == "paused"
 
 
 async def test_reopening_a_failed_run_repeats_the_error(start, monkeypatch):
-    monkeypatch.setattr(node["planner"], "chat_json", failing(SIGNED_OUT))
+    monkeypatch.setattr(node["synthesizer"], "chat_stream", streams([HICCUP]))
     run_id = start()
-    await run(run_id)
     events = await run(run_id)
-    assert [e["type"] for e in events] == ["error"]
-    assert events[0]["data"]["message"] == "Please sign in again."
+    assert events[-1]["type"] == "error" and "Too slow." in events[-1]["data"]["message"]
+    # The same events again; nothing ran (another attempt would add some).
+    assert await run(run_id) == events
     assert repositories.get_run(run_id)["status"] == "error"
 
 
@@ -116,10 +119,15 @@ async def test_a_broken_stream_starts_over(start, monkeypatch):
     monkeypatch.setattr(node["synthesizer"], "chat_stream",
                         streams(["Half a rep", HICCUP], ["Whole ", "report [1]."]))
     run_id = start()
+    published = []
+    real = EventLog.publish
+    monkeypatch.setattr(EventLog, "publish",
+                        lambda self, frame: (published.append(frame), real(self, frame)))
     events = await run(run_id)
     assert repositories.get_run(run_id)["status"] == "done"
     assert repositories.get_report(run_id)["markdown"].startswith("Whole report [1].")
-    relevant = [e for e in events if e["type"] in ("token", "report_reset")]
+    # What the run reported; withdrawn text may be gone before a viewer reads it.
+    relevant = [e for e in published if e["type"] in ("token", "report_reset")]
     assert [e["type"] for e in relevant] == ["token", "report_reset", "token", "token"]
     assert relevant[1]["data"] == {"language": "en"}
     assert "over" in of(events, "llm_warning")[0]["message"]
@@ -147,7 +155,7 @@ async def test_a_finished_report_survives_a_later_blocking_failure(start, monkey
     monkeypatch.setattr(node["synthesizer"], "chat_json", failing(SIGNED_OUT))
     run_id = start()
     await run(run_id)
-    assert repositories.get_run(run_id)["status"] == "error"
+    assert repositories.get_run(run_id)["status"] == "paused"
     assert "clear pattern [1]" in repositories.get_report(run_id)["markdown"]
 
 

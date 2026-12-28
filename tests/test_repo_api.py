@@ -12,10 +12,12 @@ from fastapi.testclient import TestClient
 
 from advanced_web_search.api.main import create_app
 from advanced_web_search.db import repositories as repo
+from advanced_web_search.graph.repo import runner as repo_runner
 
 
 @pytest.fixture
-def client(fresh_env):
+def client(fresh_env, monkeypatch):
+    monkeypatch.setattr(repo_runner, "start", lambda search_id: None)
     app = create_app()
     with TestClient(app) as c:
         yield c

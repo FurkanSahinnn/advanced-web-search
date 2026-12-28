@@ -8,6 +8,7 @@ The autouse ``patch_seams`` fixture (conftest) already fakes reranker/http.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 
 import pytest
@@ -17,6 +18,7 @@ from advanced_web_search.github import client as gh_client
 from advanced_web_search.github.client import RateInfo, RepoSearchResult
 from advanced_web_search.graph.repo import builder as repo_builder
 from advanced_web_search.graph.repo import runner as repo_runner
+from advanced_web_search.graph.run_manager import RunStateError
 from advanced_web_search.llm.errors import LLMError
 
 # The nodes package re-exports the node FUNCTIONS (shadowing the submodule
@@ -141,21 +143,38 @@ async def test_repo_search_produces_cards(repo_seams):
         assert "cost" in cf["data"]
 
 
-async def test_single_flight_guard_prevents_concurrent_rerun(repo_seams):
-    # A search already streaming (in _IN_FLIGHT) must NOT start a second graph run
-    # on a reconnect — it reports running and returns without producing cards.
+async def test_a_second_viewer_does_not_start_a_second_search(repo_seams):
     sid = repo.create_repo_search(mode="search", query="x", ui_language="en")
-    repo_runner._IN_FLIGHT.add(sid)
-    try:
-        frames = await _drain(sid)
-    finally:
-        repo_runner._IN_FLIGHT.discard(sid)
-    types = [f["type"] for f in frames]
-    assert types == ["run_started"]
-    assert frames[0]["data"].get("already_running") is True
-    assert "repo_card" not in types
-    # the guard returned before running, so no cards were written
-    assert repo.get_repo_search(sid)["cards"] == []
+    first, second = await asyncio.gather(_drain(sid), _drain(sid))
+    assert first == second
+    assert [f["type"] for f in first].count("run_started") == 1
+    assert [f["type"] for f in first].count("repo_finished") == 1
+    assert first[-1]["type"] == "repo_finished"
+    # Opening it again later shows the same and runs nothing.
+    assert await _drain(sid) == first
+
+
+async def test_a_failed_search_can_be_run_again(repo_seams, monkeypatch):
+    async def _signed_out(*a, **kw):
+        raise LLMError("auth", "Please sign in again.", provider="codex")
+
+    with monkeypatch.context() as m:
+        m.setattr(comparator_node, "chat_json", _signed_out)
+        sid = repo.create_repo_search(mode="search", query="tracing", ui_language="en")
+        failed = await _drain(sid)
+    await repo_runner.resume(sid)
+    frames = await _drain(sid)
+    detail = repo.get_repo_search(sid)
+    assert (detail["status"], detail["error"]) == ("done", None)
+    assert len(detail["cards"]) == len({c["full_name"] for c in detail["cards"]})
+    # The first attempt is gone from the log, and its numbers are not used again.
+    assert [f["type"] for f in frames].count("run_started") == 1
+    assert not [f for f in frames if f["type"] == "error"]
+    assert frames[0]["seq"] > failed[-1]["seq"]
+    with pytest.raises(RunStateError):
+        await repo_runner.resume(sid)
+    with pytest.raises(RunStateError):
+        await repo_runner.cancel(sid)
 
 
 async def test_trending_is_deterministic_no_llm(repo_seams, monkeypatch):

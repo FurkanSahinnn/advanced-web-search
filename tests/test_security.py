@@ -255,18 +255,31 @@ async def test_security_headers(spa):
     assert headers["content-security-policy"] == "frame-ancestors 'none'"
 
 
-async def test_lifespan_initialises_db_and_closes_http_clients(monkeypatch):
+async def test_lifespan_order(monkeypatch, fresh_env):
+    """Runs are repaired once the database is there, and stopped before it is needed no more."""
     calls = []
 
-    async def close():
-        calls.append("close")
+    def record(name):
+        async def _call():
+            calls.append(name)
+        return _call
 
     monkeypatch.setattr(api_main.database, "init_db", lambda: calls.append("init"))
-    monkeypatch.setattr(api_main.http, "close_client", close)
+    monkeypatch.setattr(api_main.runner, "recover", record("recover"))
+    monkeypatch.setattr(api_main.repo_runner, "recover", record("recover repo"))
+    monkeypatch.setattr(api_main.builder, "reset", record("close graph"))
+    monkeypatch.setattr(api_main.http, "close_client", record("close http"))
+    real_shutdown = api_main.manager.shutdown
+
+    async def shutdown():
+        calls.append("stop runs")
+        await real_shutdown()
+
+    monkeypatch.setattr(api_main.manager, "shutdown", shutdown)
     app = api_main.create_app()
     async with app.router.lifespan_context(app):
-        assert calls == ["init"]
-    assert calls == ["init", "close"]
+        assert calls == ["init", "recover", "recover repo"]
+    assert calls[3:] == ["stop runs", "close graph", "close http"]
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.user.yml"])
