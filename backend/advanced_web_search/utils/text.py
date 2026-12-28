@@ -143,6 +143,15 @@ def fold_text(text: str) -> str:
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
+def join_texts(abstract: Optional[str], full_text: Optional[str]) -> str:
+    """Abstract and full text of a source, without repeating an abstract the text has."""
+    abstract, full_text = clean_text(abstract), clean_text(full_text)
+    start = " ".join(abstract.split())[:80]
+    if start and start in " ".join(full_text.split()):
+        abstract = ""
+    return "\n\n".join(t for t in (abstract, full_text) if t)
+
+
 def _script_language(sample: str) -> Optional[str]:
     counts = {"zh": 0, "ru": 0, "ar": 0}
     letters = 0
