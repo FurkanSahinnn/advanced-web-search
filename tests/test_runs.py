@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
+from advanced_web_search.config import get_settings
 from advanced_web_search.db import database, repositories
 from advanced_web_search.graph import builder, runner
 from advanced_web_search.graph.run_manager import EventLog, RunNotFoundError, RunStateError, manager
@@ -660,3 +663,41 @@ def test_follow_up_questions_of_an_interrupted_step_are_removed(new_run):
     assert len(repositories.get_subtopics(pid)) == 3
     repositories.keep_only_subtopics(pid, set(ids[:2]))
     assert [s["id"] for s in repositories.get_subtopics(pid)] == ids[:2]
+
+
+@pytest.mark.parametrize("name", ["planner", "approval", "ranker", "gap_analyzer"])
+async def test_a_crash_between_two_steps_loses_neither(new_run, monkeypatch, tmp_path, name):
+    """The results of a step are stored before the state that says it is over."""
+    run_id = new_run(depth="deep", max_research_rounds=2, gap_min_sources=99)
+    saver = type((await builder.get_compiled_graph()).checkpointer)
+    real = saver.aput
+    crashed = tmp_path / "crashed.db"
+
+    async def _aput(self, config, checkpoint, metadata, new_versions):
+        if name in checkpoint["versions_seen"] and not crashed.exists():
+            await asyncio.sleep(0.05)  # the results come first
+            with closing(sqlite3.connect(crashed)) as copy:
+                with closing(sqlite3.connect(get_settings().db_path)) as now:
+                    now.backup(copy)
+        return await real(self, config, checkpoint, metadata, new_versions)
+
+    monkeypatch.setattr(saver, "aput", _aput)
+    await finish(run_id)
+    await manager.shutdown()
+    await builder.reset()
+    with closing(sqlite3.connect(crashed)) as copy:
+        with closing(sqlite3.connect(get_settings().db_path)) as now:
+            copy.backup(now)
+    assert status(run_id) == "running"
+    subtopics = {s["id"] for s in repositories.get_subtopics(project_of(run_id)["id"])}
+
+    await runner.recover()
+    since = repositories.last_event("run", run_id)["seq"]
+    await runner.resume(run_id)
+    events = await collect(run_id, since)
+    assert status(run_id) == "done"
+    assert repositories.get_report(run_id)["markdown"]
+    steps = [ev["node"] for ev in events if ev["type"] == "node_started"]
+    assert steps[-1] == "finalizer" and steps[0] != name  # it is not done again
+    if name != "planner":  # the moderator after it renumbers them
+        assert subtopics <= {s["id"] for s in repositories.get_subtopics(project_of(run_id)["id"])}

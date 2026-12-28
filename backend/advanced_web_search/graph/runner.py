@@ -221,13 +221,16 @@ async def _advance(job: Job, run: dict, project: dict, meter: CostMeter) -> str:
             if decision is None:
                 return "awaiting_approval"
             inp, decision = Command(resume=decision), None
-        elif not snap.next:
+        elif not snap.tasks:
             return "done"
         elif started:
             raise RuntimeError(f"the graph stopped before {', '.join(snap.next)}")
         else:  # it was interrupted; None means "continue from the checkpoint"
             inp = None
-            await _drop_unsaved_subtopics(project["id"], snap)
+            # ``next`` lacks a step whose results are stored already: a crash came just
+            # before the state after it was saved. The step is over, so its rows count.
+            if snap.next:
+                await _drop_unsaved_subtopics(project["id"], snap)
         started = True
         await _stream(job, graph, inp, graph_cfg, meter)
 
