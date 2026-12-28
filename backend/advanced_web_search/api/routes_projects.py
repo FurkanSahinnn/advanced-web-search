@@ -19,6 +19,7 @@ from ..models.schemas import (
     AskAnswerOut,
     CitationOut,
     ClaimOut,
+    ClaimReview,
     ProjectCreate,
     ProjectOut,
     ReportGrounding,
@@ -28,6 +29,7 @@ from ..models.schemas import (
     RunOut,
     RunQueryOut,
     ScoreBreakdown,
+    SecondOpinion,
     SourceOut,
     SubtopicOut,
 )
@@ -153,10 +155,21 @@ def claim_out(row: dict) -> ClaimOut:
         text=row.get("text") or "",
         status=row.get("status") or "supported",
         citations=citations,
+        reviews=[
+            ClaimReview(model=r["model"], verdict=r["verdict"], rationale=r["rationale"] or "",
+                        created_at=str(r["created_at"] or ""))
+            for r in row.get("reviews") or []
+        ],
     )
 
 
-def report_out(row: dict) -> ReportOut:
+def second_opinion_out(run_row: Optional[dict]) -> Optional[SecondOpinion]:
+    stored = load_json((run_row or {}).get("second_opinion"))
+    return SecondOpinion(**{k: v for k, v in stored.items() if k in SecondOpinion.model_fields}) \
+        if stored else None
+
+
+def report_out(row: dict, run_row: Optional[dict] = None) -> ReportOut:
     """Map a `reports` row into a ReportOut (shared with routes_sources).
 
     `language`/`ord` are columns added with the multi-language report feature;
@@ -199,6 +212,7 @@ def report_out(row: dict) -> ReportOut:
         references=references,
         grounding=grounding,
         quality=quality,
+        second_opinion=second_opinion_out(run_row),
         created_at=str(row.get("created_at") or ""),
     )
 
@@ -330,7 +344,7 @@ async def get_project_endpoint(pid: int) -> dict:
             asyncio.to_thread(repositories.get_run_queries, run_id),
             asyncio.to_thread(repositories.get_run_asks, run_id),
         )
-        reports = [report_out(r) for r in report_rows]
+        reports = [report_out(r, latest) for r in report_rows]
         report = reports[0] if reports else None
         sources = [source_out(r) for r in source_rows]
         claims = [claim_out(r) for r in claim_rows]

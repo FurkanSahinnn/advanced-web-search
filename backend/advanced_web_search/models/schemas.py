@@ -214,6 +214,18 @@ class ClaimOut(BaseModel):
     text: str
     status: str = "supported"
     citations: list["CitationOut"] = Field(default_factory=list)
+    reviews: list["ClaimReview"] = Field(default_factory=list)  # second opinions
+
+
+Verdict = Literal["supported", "partial", "unsupported", "unverifiable"]
+
+
+class ClaimReview(BaseModel):
+    """What another model says about a claim. It does not replace the verifier's verdict."""
+    model: str
+    verdict: Verdict
+    rationale: str = ""
+    created_at: str = ""
 
 
 class CitationOut(BaseModel):
@@ -275,6 +287,23 @@ class ReportQuality(BaseModel):
         return self
 
 
+class SecondOpinion(BaseModel):
+    """The latest second opinion on a report. ``checked`` claims got a verdict; those
+    whose first or second verdict is "unverifiable" neither agree nor disagree."""
+    model: str
+    status: Literal["running", "done", "error"]
+    checked: int = 0
+    agreed: int = 0
+    disagreed: int = 0
+    error: Optional[str] = None
+
+
+class SecondOpinionRequest(BaseModel):
+    model: Optional[str] = Field(default=None, max_length=200)  # null = choose one
+
+    _check = field_validator("model")(_check_model_id)
+
+
 class ReportOut(BaseModel):
     id: int
     run_id: int
@@ -296,6 +325,7 @@ class ReportOut(BaseModel):
     # Reference-free quality scorecard, set after verification. None for older
     # runs / before the verifier has run.
     quality: Optional[ReportQuality] = None
+    second_opinion: Optional[SecondOpinion] = None
     created_at: str
 
 
@@ -709,6 +739,9 @@ EventType = Literal[
     # llm_warning {kind, message, provider}: a model call failed, the run goes on
     # report_reset {language}: discard the report text streamed so far
     "run_paused", "llm_warning", "report_reset",
+    # second_opinion_started {model, total}, claim_review {claim_id, model, verdict,
+    # rationale}, second_opinion_finished {model, checked, agreed, disagreed, error}
+    "second_opinion_started", "claim_review", "second_opinion_finished",
     # GitHub repo-discovery frames (the repo graph; run_id slot carries search_id):
     "repo_found", "repo_scored", "repo_card", "repo_comparison",
     "rate_limit", "repo_finished",

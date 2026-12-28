@@ -14,7 +14,14 @@ from ..graph import runner
 from ..graph.nodes.common import text_limit
 from ..llm.errors import LLMError
 from ..llm.provider import chat
-from ..models.schemas import ApprovalDecision, AskAnswerOut, AskRequest, ResumeRequest, RunOut
+from ..models.schemas import (
+    ApprovalDecision,
+    AskAnswerOut,
+    AskRequest,
+    ResumeRequest,
+    RunOut,
+    SecondOpinionRequest,
+)
 from ..retrieval import vector_store
 from ..retrieval.evidence import UNTRUSTED_RULE, excerpts_by_source
 from ..utils.text import detect_language
@@ -66,6 +73,16 @@ async def resume_run(run_id: int, body: ResumeRequest | None = None) -> RunOut:
 async def cancel_run(run_id: int) -> dict:
     await runner.cancel(run_id)
     return {"ok": True}
+
+
+@router.post("/runs/{run_id}/second-opinion", status_code=202)
+async def second_opinion(run_id: int, body: SecondOpinionRequest | None = None) -> dict:
+    """Have another model check the claims of a finished report, in the background.
+
+    Its progress is part of the run's event stream.
+    """
+    await runner.start_second_opinion(run_id, body.model if body else None)
+    return {"status": "running"}
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)

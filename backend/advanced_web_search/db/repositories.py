@@ -297,6 +297,11 @@ def _drop_obsolete_events(c: Any, table: str, col: str, owner_id: int, frame: di
         lang = (data.get("report") or {}).get("language")
         drop("type='token' AND json_extract(payload,'$.data.language') IS ?", lang)
         drop("type='report' AND json_extract(payload,'$.data.report.language') IS ?", lang)
+    elif frame["type"] == "second_opinion_started":
+        # On a finished run: its end is reported again afterwards, so that a client which
+        # replays the events does not stop following before the second opinion is there.
+        drop(f"type IN ({','.join('?' for _ in _END_EVENTS)})", *_END_EVENTS)
+        drop("type IN ('second_opinion_started','claim_review','second_opinion_finished')")
     elif frame["type"] == "run_finished":
         drop("type='token'")
         # Every ranking pass scores all sources again; only the last one counts.
@@ -666,14 +671,62 @@ def set_claim_status(claim_id: int, status: str) -> None:
 
 
 def get_claims(run_id: int) -> list[dict]:
+    """The claims of a run, each with its ``citations`` and ``reviews``."""
     claims = _rows(get_conn().execute(
         "SELECT * FROM claims WHERE run_id=? ORDER BY id", (run_id,)
     ).fetchall())
+    reviews: dict[int, list[dict]] = {}
+    for r in _rows(get_conn().execute(
+        "SELECT v.* FROM claim_reviews v JOIN claims c ON c.id=v.claim_id WHERE c.run_id=? "
+        "ORDER BY v.id", (run_id,),
+    ).fetchall()):
+        reviews.setdefault(r["claim_id"], []).append(r)
     for cl in claims:
         cl["citations"] = _rows(get_conn().execute(
             "SELECT * FROM citations WHERE claim_id=?", (cl["id"],)
         ).fetchall())
+        cl["reviews"] = reviews.get(cl["id"], [])
     return claims
+
+
+# --------------------------------------------------------------------------- #
+# Second opinions
+# --------------------------------------------------------------------------- #
+
+def begin_second_opinion(run_id: int, summary: dict) -> bool:
+    """Claim the run for a second opinion; False when it is not finished or has one running."""
+    with tx() as c:
+        return bool(c.execute(
+            "UPDATE runs SET second_opinion=? WHERE id=? AND status='done' AND "
+            "COALESCE(json_extract(second_opinion,'$.status'),'')<>'running'",
+            (json.dumps(summary, ensure_ascii=False), run_id),
+        ).rowcount)
+
+
+def set_second_opinion(run_id: int, summary: dict) -> None:
+    with tx() as c:
+        c.execute("UPDATE runs SET second_opinion=? WHERE id=?",
+                  (json.dumps(summary, ensure_ascii=False), run_id))
+
+
+def fail_second_opinion(run_id: Optional[int], error: str) -> None:
+    """End a second opinion that nobody is working on any more; None = of all runs."""
+    with tx() as c:
+        c.execute(
+            "UPDATE runs SET second_opinion=json_set(second_opinion,'$.status','error','$.error',?) "
+            "WHERE json_extract(second_opinion,'$.status')='running' AND id=COALESCE(?, id)",
+            (error, run_id),
+        )
+
+
+def save_claim_review(claim_id: int, model: str, verdict: str, rationale: str) -> None:
+    """Store a model's verdict on a claim, replacing its earlier one."""
+    def _do(c: sqlite3.Connection) -> None:
+        c.execute("DELETE FROM claim_reviews WHERE claim_id=? AND model=?", (claim_id, model))
+        c.execute("INSERT INTO claim_reviews(claim_id, model, verdict, rationale) VALUES(?,?,?,?)",
+                  (claim_id, model, verdict, rationale))
+
+    run_in_tx(_do)
 
 
 def save_report(run_id: int, markdown: str, *, language: str = "en", ord: int = 0,

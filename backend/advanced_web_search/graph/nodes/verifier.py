@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -34,7 +35,7 @@ from ...llm.provider import chat_json, escalate, resolve
 from ...retrieval.evidence import UNTRUSTED_RULE, clean_excerpt, quote_untrusted
 from ...utils.aio import gather_limited
 from ...utils.http import check_link, fetch_text
-from ...utils.text import extract_main_text, fold_text, join_texts
+from ...utils.text import clean_text, extract_main_text, fold_text, join_texts, truncate
 from ..events import emit, warn_llm
 from .common import CallBudget, as_list, is_local, traced
 
@@ -51,6 +52,7 @@ _LOW_SIM = 0.15
 _MAX_PASSAGES = 14
 _PASSAGE_CHARS = 600
 _QUOTE_CHARS = 280
+_REASON_CHARS = 400
 # Claim/source pairs judged per LLM call.
 _BATCH = 10
 _BATCH_LOCAL = 5
@@ -234,6 +236,7 @@ class _Pair:
     score: Optional[float] = None
     verdict: Optional[str] = None
     quote: str = ""
+    reason: str = ""  # only asked for by a second opinion
 
 
 def _select_pairs(claims: list[dict], sources: dict[Any, dict], limit: int) -> list[_Pair]:
@@ -320,12 +323,16 @@ def _checked_quote(quote: Any, pair: _Pair) -> str:
 
 
 async def _judge_batch(
-    pairs: list[_Pair], *, role_or_model: str = "verifier", passages: int = 2
-) -> dict[str, tuple[str, str]]:
-    """One LLM call judging several pairs: {pair id: (verdict, quote)}.
+    pairs: list[_Pair], *, role_or_model: str = "verifier", passages: int = 2,
+    second_opinion: bool = False,
+) -> dict[str, tuple[str, str, str]]:
+    """One LLM call judging several pairs: {pair id: (verdict, quote, reason)}.
 
-    Pairs the model left out or answered unusably are missing from the result.
+    Pairs the model left out or answered unusably are missing from the result. A
+    ``second_opinion`` also gives a reason, and comes from exactly this model.
     """
+    reason = ', "reason": "<one short sentence, in the language of the claim>"' if second_opinion else ""
+    options = {"exact": True} if second_opinion else {}
     items = "\n\n".join(
         f"{p.id}\nCLAIM: {p.claim['text']}\nSOURCE PASSAGE: "
         + "\n[...]\n".join(clean_excerpt(t, _PASSAGE_CHARS + 100) for t in p.passages[:passages])
@@ -342,15 +349,15 @@ async def _judge_batch(
             f"{quote_untrusted('ITEMS', items)}\n\n"
             'Return ONLY JSON: {"results": [{"id": "p1", "verdict": '
             '"supported"|"partial"|"unsupported", "quote": "<short verbatim quote from the '
-            'passage that backs the claim, or empty string>"}]}\n'
+            f'passage that backs the claim, or empty string>"{reason}}}]}}\n'
             f"Give exactly one result for each of these ids: {', '.join(p.id for p in pairs)}.\n"
             "- supported: the passage clearly states or directly implies the claim.\n"
             "- partial: the passage is related and partly backs it, but not fully.\n"
             "- unsupported: the passage does not back the claim, or contradicts it."
         )},
-    ])
+    ], **options)
     wanted = {p.id: p for p in pairs}
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, tuple[str, str, str]] = {}
     for item in as_list(raw, "results", "items", "verdicts"):
         if not isinstance(item, dict):
             continue
@@ -358,14 +365,32 @@ async def _judge_batch(
         pair = wanted.get(f"p{int(number.group())}") if number else None
         verdict = str(item.get("verdict") or "").strip().lower()
         if pair and pair.id not in out and verdict in _GRADES:
-            out[pair.id] = (verdict, _checked_quote(item.get("quote"), pair))
+            out[pair.id] = (verdict, _checked_quote(item.get("quote"), pair),
+                            truncate(clean_text(str(item.get("reason") or "")), _REASON_CHARS))
     return out
 
 
-async def _judge(pairs: list[_Pair], budget: CallBudget) -> None:
-    """Set the verdict of every pair that needs the LLM; ask again once for missing ones."""
-    size = _BATCH_LOCAL if is_local("verifier") else _BATCH
+async def _judge(
+    pairs: list[_Pair], budget: CallBudget, *, role_or_model: str = "verifier",
+    second_opinion: bool = False, progress: Callable[[], Awaitable[None]] | None = None,
+) -> Optional[Exception]:
+    """Set the verdict of every pair that needs the LLM; ask again once for missing ones.
+
+    ``progress`` is awaited after each batch. Returns the last failure that was survived.
+    """
+    size = _BATCH_LOCAL if is_local(role_or_model) else _BATCH
     todo = [p for p in pairs if p.verdict is None]
+    failure: Optional[Exception] = None
+
+    async def _one(batch: list[_Pair]) -> None:
+        found = await _judge_batch(
+            batch, role_or_model=role_or_model, second_opinion=second_opinion)
+        for p in batch:
+            if p.id in found:
+                p.verdict, p.quote, p.reason = found[p.id]
+        if progress is not None:
+            await progress()
+
     for attempt in range(2):
         batches = [todo[i:i + size] for i in range(0, len(todo), size)]
         allowed = []
@@ -376,19 +401,17 @@ async def _judge(pairs: list[_Pair], budget: CallBudget) -> None:
                 break
             allowed.append(batch)
         results = await gather_limited(
-            _BATCH_CONCURRENCY, *(_judge_batch(b) for b in allowed), return_exceptions=True
+            _BATCH_CONCURRENCY, *(_one(b) for b in allowed), return_exceptions=True
         )
         for res in results:
             if isinstance(res, BaseException):
                 reraise_blocking(res)
                 warn_llm(res, node="verifier")
-                continue
-            for p in todo:
-                if p.id in res:
-                    p.verdict, p.quote = res[p.id]
+                failure = res
         todo = [p for p in todo if p.verdict is None]
         if not todo or len(allowed) < len(batches):
-            return
+            break
+    return failure
 
 
 async def _second_look(
@@ -418,7 +441,7 @@ async def _second_look(
         warn_llm(exc, node="verifier", note="The second check was skipped.")
         return
     for p in contested:
-        verdict, quote = found.get(p.id, ("unsupported", ""))
+        verdict, quote, _ = found.get(p.id, ("unsupported", "", ""))
         if _SUPPORTIVENESS[verdict] > _SUPPORTIVENESS["unsupported"]:
             p.verdict, p.quote = verdict, quote
 

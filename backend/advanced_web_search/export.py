@@ -435,6 +435,34 @@ def _grounding_summary(report: Optional[dict]) -> str:
     return f"Kanıt / Grounding: {grounded}/{graded} ({pct}%)"
 
 
+_VERDICT_LABELS = {
+    "supported": "destekleniyor / supported", "partial": "kısmen / partly supported",
+    "unsupported": "desteklenmiyor / not supported", "unverifiable": "denetlenemedi / not checkable",
+}
+_SECOND_OPINION_HEADING = "İkinci görüş / Second opinion"
+
+
+def _second_opinion(review: Optional[dict]) -> tuple[str, list[str]]:
+    """(summary line, one line per disagreement) of a second opinion; ("", []) without one.
+
+    ``review`` is ``{"model", "checked", "agreed", "disagreed", "splits": [{"text",
+    "first", "second", "rationale"}]}``.
+    """
+    if not review or not review.get("checked"):
+        return "", []
+    summary = (
+        f"{_s(review.get('model'))}: {review['checked']} iddia denetlendi / claims checked, "
+        f"{review.get('agreed') or 0} aynı sonuç / same verdict, "
+        f"{review.get('disagreed') or 0} farklı sonuç / different verdict."
+    )
+    lines = []
+    for split in review.get("splits") or []:
+        first, second = (_VERDICT_LABELS.get(split[k], split[k]) for k in ("first", "second"))
+        reason = _s(split.get("rationale"))
+        lines.append(f"{_s(split.get('text'))} — {first} → {second}" + (f": {reason}" if reason else ""))
+    return summary, lines
+
+
 def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[int, dict]]:
     """Pair each source with its true citation number n, in [n] order.
 
@@ -464,8 +492,10 @@ def _numbered_refs(report: Optional[dict], sources: list[dict]) -> list[tuple[in
 # Markdown report
 # --------------------------------------------------------------------------- #
 
-def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict) -> str:
-    """Project title + root query, the report markdown, then a references list.
+def report_to_markdown(report: Optional[dict], sources: list[dict], project: dict,
+                       review: Optional[dict] = None) -> str:
+    """Project title + root query, the report markdown, a second opinion if there is one
+    (``review``, see ``_second_opinion``), then a references list.
 
     The references are numbered to match the inline [n] markers in the body when
     the report carries a [n]->source mapping (see ``_numbered_refs``).
@@ -489,6 +519,12 @@ def report_to_markdown(report: Optional[dict], sources: list[dict], project: dic
     if body:
         out.append(body)
         out.append("")
+
+    opinion, splits = _second_opinion(review)
+    if opinion:
+        out += [f"## {_SECOND_OPINION_HEADING}", "", _md_escape(opinion), ""]
+        if splits:
+            out += [f"- {_md_escape(line)}" for line in splits] + [""]
 
     out.append("## Kaynaklar / References")
     out.append("")
@@ -715,6 +751,7 @@ def to_html(
     sources: list[dict],
     project: dict,
     auto_print: bool = False,
+    review: Optional[dict] = None,
 ) -> str:
     """A self-contained, print-friendly HTML document (Ctrl+P -> PDF).
 
@@ -766,6 +803,14 @@ def to_html(
         if grounding_summary else ""
     )
 
+    opinion, splits = _second_opinion(review)
+    opinion_html = (
+        f'<section>\n<h2>{_SECOND_OPINION_HEADING}</h2>\n<p>{_html.escape(opinion)}</p>\n'
+        + ("<ul>" + "".join(f"<li>{_html.escape(line)}</li>" for line in splits) + "</ul>\n"
+           if splits else "")
+        + "</section>"
+    ) if opinion else ""
+
     auto_print_script = (
         "<script>window.addEventListener('load',function(){"
         "setTimeout(function(){window.print();},350);});</script>"
@@ -792,6 +837,7 @@ def to_html(
 <article>
 {body_html}
 </article>
+{opinion_html}
 <section class="aws-refs">
 <h2>Kaynaklar / References</h2>
 {refs_html}

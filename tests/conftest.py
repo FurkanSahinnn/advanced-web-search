@@ -198,7 +198,7 @@ def _messages_text(messages) -> str:
     return "\n".join(parts)
 
 
-async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, retries=2):
+async def _fake_chat_json(role, messages, *, temperature=0.2, max_tokens=None, retries=2, exact=False):
     text = _messages_text(messages)
 
     # Verifier entailment judge: one result per item id

@@ -71,7 +71,8 @@ async def test_an_old_database_keeps_its_data(old_db):
     await _open()
     assert [p["title"] for p in repositories.list_projects()] == ["P5", "P4", "P3", "P2", "P1"]
     assert repositories.get_report(1)["markdown"] == "# Kept"
-    assert [s["title"] for s in repositories.get_sources(1)] == ["Kept"]
+    assert [(s["title"], s["integrity"]) for s in repositories.get_sources(1)] == [("Kept", None)]
+    assert repositories.get_run(1)["second_opinion"] is None
     conn = database.get_conn()
     assert conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'findable'").fetchone()[0] == 1
     # The per-run flags left the settings; the real settings stayed.
