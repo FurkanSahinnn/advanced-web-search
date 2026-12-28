@@ -23,7 +23,7 @@ RUN pnpm run build
 ###############################################################################
 # Stage 2 - install the backend and its locked dependencies into /opt/venv.
 ###############################################################################
-FROM python:3.12-slim-bookworm AS backend
+FROM python:3.15-slim-bookworm AS backend
 
 COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ###############################################################################
 # Stage 3 - runtime. One process serves the JSON/SSE API *and* the SPA.
 ###############################################################################
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.15-slim-bookworm AS runtime
 
 # System libraries:
 #   libgomp1        -> required by onnxruntime (fastembed embeddings + reranker)
