@@ -232,6 +232,26 @@ async def test_tokens_are_stored_in_pieces_and_dropped_with_the_report(new_run, 
     assert len(scored) == len(set(scored))
 
 
+async def test_the_report_is_streamed_while_it_is_written(new_run, monkeypatch):
+    """The writer waits for the reader: once the report is stored, its pieces are gone."""
+    read = asyncio.Event()
+
+    async def _stream(role, messages, **kw):
+        yield "First half "
+        async with asyncio.timeout(20):
+            await read.wait()
+        yield "and second half [1]."
+
+    monkeypatch.setattr(node["synthesizer"], "chat_stream", _stream)
+    types = []
+    async for event in runner.run_stream(new_run()):
+        types.append(event["type"])
+        if event["type"] == "token" and not read.is_set():
+            assert event["data"]["text"] == "First half "
+            read.set()
+    assert types.index("token") < types.index("report")
+
+
 async def test_token_frames_merge_only_with_their_own_text(new_run):
     run_id = new_run()
     log = EventLog("run", run_id)
