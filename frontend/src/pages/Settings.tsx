@@ -1,8 +1,11 @@
 import { useEffect, useRef } from "react";
 import { Navigate, NavLink, useParams } from "react-router-dom";
+import { api } from "../lib/api";
 import { errorText } from "../lib/errors";
 import { useLang } from "../lib/i18n";
+import { useOptional } from "../lib/optional";
 import { useSettings } from "../lib/settings-store";
+import { McpSection } from "../components/settings/McpSection";
 import { ProvidersSection } from "../components/settings/ProvidersSection";
 import { ResearchSection } from "../components/settings/ResearchSection";
 import { RolesSection } from "../components/settings/RolesSection";
@@ -18,6 +21,7 @@ const SECTIONS = [
   "roles",
   "research",
   "sources",
+  "mcp",
   "usage",
 ] as const;
 type Section = (typeof SECTIONS)[number];
@@ -31,6 +35,7 @@ export function Settings() {
   const { t } = useLang();
   const { section } = useParams<{ section?: string }>();
   const { settings, loadError, reload, clis, drafts } = useSettings();
+  const mcp = useOptional("mcp", api.mcp);
 
   // On a phone the tabs scroll sideways; keep the open one in sight.
   const tabs = useRef<HTMLElement>(null);
@@ -67,7 +72,8 @@ export function Settings() {
 
   const withLimits = (clis ?? []).filter((c) => c.limits.length > 0);
   const visible = SECTIONS.filter(
-    (s) => s !== "usage" || withLimits.length > 0,
+    (s) =>
+      (s !== "usage" || withLimits.length > 0) && (s !== "mcp" || mcp !== null),
   );
   const current = SECTIONS.find((s) => s === section);
   if (!current) return <Navigate to="/settings/providers" replace />;
@@ -118,6 +124,7 @@ export function Settings() {
           {current === "roles" && <RolesSection settings={settings} />}
           {current === "research" && <ResearchSection settings={settings} />}
           {current === "sources" && <SourcesSection settings={settings} />}
+          {current === "mcp" && mcp && <McpSection info={mcp} />}
           {current === "usage" && <UsageSection clis={withLimits} />}
         </div>
       </div>

@@ -167,6 +167,7 @@ export function ReportView({
   activeLang,
   onLangChange,
   verdicts,
+  header,
   className,
 }: {
   report: ReportOut | null;
@@ -178,6 +179,8 @@ export function ReportView({
   onLangChange?: (lang: string) => void;
   // Per-source citation verdicts; tints the inline [n] markers when present.
   verdicts?: ReadonlyMap<number, CitationVerdict>;
+  /** Shown above the report and scrolled with it. */
+  header?: ReactNode;
   className?: string;
 }) {
   const { t } = useLang();
@@ -253,6 +256,7 @@ export function ReportView({
   return (
     <div className={cn("flex h-full flex-col overflow-y-auto scrollbar-thin", className)}>
       <div className="mx-auto w-full max-w-3xl px-5 py-5">
+        {header}
         {langTabRow}
 
         {report?.consensus_summary?.trim() && (

@@ -50,7 +50,9 @@ test("first run: pick a CLI, research, hit the limit, resume, read the report", 
   await page.getByRole("tab", { name: "Report" }).click();
   // Written twice (before and after the limit), shown once.
   await expect(page.getByText("Large trials found")).toHaveCount(1);
-  await expect(page.getByText(/Stomach and bowel complaints were/)).toBeVisible();
+  await expect(
+    page.getByText(/Stomach and bowel complaints were/),
+  ).toBeVisible();
   await expect(page.getByText(/^(Done|Completed)$/).first()).toBeVisible();
 
   // The finished run looks the same after a reload.
@@ -94,4 +96,62 @@ test("the language can be switched and is remembered", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("lang", "tr");
   await page.reload();
   await expect(page.getByLabel("Araştırma sorunuz")).toBeVisible();
+});
+
+test("scope and a second opinion travel with the research", async ({ page }) => {
+  await mock(page, { active_llm: CLAUDE, pause: null });
+  await page.goto("/");
+  await expect(page.getByText("About 12–20 model calls")).toBeVisible();
+  await page.getByRole("button", { name: "Search scope" }).click();
+  await page.getByText("Academic only", { exact: true }).click();
+  await page.getByText("Get a second opinion").click();
+  await page.getByLabel("Your research question").fill(QUESTION);
+  // The click that starts the research also ends this entry.
+  await page.getByLabel("Only these sites").fill("https://www.nih.gov/news");
+  await page.getByRole("button", { name: "Research", exact: true }).click();
+
+  await page.waitForURL("**/research/7");
+  await expect(page.getByText("Only nih.gov")).toBeVisible();
+  await page.getByRole("tab", { name: "Report" }).click();
+  await expect(page.getByText("This report cites a retracted paper")).toBeVisible();
+  await page.getByRole("button", { name: "Show the claims" }).click();
+  const claims = page.getByRole("dialog").getByRole("listitem");
+  await expect(claims.first()).toContainText("GLP-1 drugs reduce hospital stays");
+
+  const sent = (await mock(page)).find((l) => l.path === "/api/projects");
+  expect(sent?.body).toMatchObject({
+    scope: { kinds: ["academic"], include_domains: ["nih.gov"] },
+    // Not by the company whose model wrote the report.
+    second_opinion: { enabled: true, model: "cli/codex/default" },
+  });
+});
+
+test("another model can be asked about a finished report", async ({ page }) => {
+  await mock(page, { active_llm: CLAUDE, finished: {} });
+  await page.goto("/research/7");
+  await page.getByRole("tab", { name: "Report" }).click();
+  await page.getByRole("button", { name: "Get a second opinion" }).click();
+  await page.getByRole("button", { name: "Start the check" }).click();
+  await expect(
+    page.getByText("The models disagree on 1 of 5 checked claims"),
+  ).toBeVisible();
+});
+
+test("a backend without the newer endpoints hides their features", async ({
+  page,
+  problems,
+}) => {
+  await mock(page, { active_llm: CLAUDE, phase2: false, finished: {} });
+  await page.goto("/");
+  await expect(page.getByLabel("Your research question")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByText("Search scope")).toHaveCount(0);
+  await expect(page.getByText("Get a second opinion")).toHaveCount(0);
+  await expect(page.getByText("model calls")).toHaveCount(0);
+  await page.goto("/settings/sources");
+  await expect(page.getByRole("link", { name: "Usage" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "MCP" })).toHaveCount(0);
+  // The browser itself logs every 404.
+  expect(problems.filter((p) => !p.includes("404"))).toEqual([]);
+  problems.length = 0;
 });

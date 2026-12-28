@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, Quote } from "lucide-react";
 import type { ScoreBreakdown, SourceOut } from "../lib/types";
 import { api } from "../lib/api";
 import { useLang } from "../lib/i18n";
+import { IntegrityLine } from "./SourceIntegrity";
 import { Badge } from "./ui/badge";
 import { cn } from "../lib/cn";
 
@@ -167,6 +168,7 @@ export function SourceCard({
             )}
             <CopyCiteButton sourceId={source.id} />
           </div>
+          <IntegrityLine source={source} className="mt-1.5" />
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Plus, Trash2, GripVertical } from "lucide-react";
 import type { ApprovalDecision, SubtopicEdit, SubtopicOut } from "../lib/types";
 import { errorText } from "../lib/errors";
@@ -35,10 +35,13 @@ function flatten(tree: SubtopicOut[]): Row[] {
 export function ApprovalPanel({
   tree,
   onApprove,
+  estimate,
   className,
 }: {
   tree: SubtopicOut[];
   onApprove: (decision: ApprovalDecision) => Promise<void> | void;
+  /** What going on will probably use. */
+  estimate?: ReactNode;
   className?: string;
 }) {
   const { t } = useLang();
@@ -175,7 +178,9 @@ export function ApprovalPanel({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-t border-[var(--color-border)] px-4 py-3">
+      <div className="border-t border-[var(--color-border)] px-4 py-3">
+        {estimate && <div className="mb-3 empty:hidden">{estimate}</div>}
+        <div className="flex items-center justify-between gap-3">
         {error ? (
           <span
             role="alert"
@@ -192,6 +197,7 @@ export function ApprovalPanel({
           {submitting && <Spinner size={15} className="text-current" />}
           {submitting ? t("approval.submitting") : t("approval.submit")}
         </Button>
+        </div>
       </div>
     </div>
   );

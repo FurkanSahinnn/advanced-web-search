@@ -6,7 +6,12 @@ import { errorText } from "../lib/errors";
 import { formatPercent, percentLeft } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import { REPORT_LANGUAGE_CODES, langKey } from "../lib/languages";
-import type { CliProviderStatus, ProjectOut, SearchDepth } from "../lib/types";
+import type {
+  CliProviderStatus,
+  ProjectOut,
+  ResearchScope,
+  SearchDepth,
+} from "../lib/types";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { Card } from "../components/ui/card";
@@ -15,11 +20,16 @@ import { StatusBadge } from "../components/StatusBadge";
 import { DepthPicker, toDepth } from "../components/DepthPicker";
 import { limitLabel } from "../components/LimitMeter";
 import { ModelSwitcher } from "../components/ModelSwitcher";
+import { ReviewerPicker, useReviewers } from "../components/ReviewerPicker";
+import { RunEstimate, useEstimate } from "../components/RunEstimate";
+import { ScopeControls } from "../components/ScopeControls";
 import { SetupCard } from "../components/SetupCard";
 import { CheckboxRow } from "../components/ui/field";
 import { Notice } from "../components/ui/notice";
 import { activeCliStatus, cliLabel } from "../lib/models";
+import { useHasRunExtras } from "../lib/optional";
 import { useModelReadiness } from "../lib/readiness";
+import { NO_SCOPE } from "../lib/scope";
 import { useSettings } from "../lib/settings-store";
 import { cn } from "../lib/cn";
 
@@ -56,6 +66,19 @@ export function Home() {
   const [ownApproval, setOwnApproval] = useState<boolean | null>(null);
   const depth = ownDepth ?? toDepth(settings?.depth);
   const requireApproval = ownApproval ?? settings?.require_approval ?? false;
+  const hasRunExtras = useHasRunExtras();
+  const [scope, setScope] = useState<ResearchScope>(NO_SCOPE);
+  const [scopeValid, setScopeValid] = useState(true);
+  const { suggested } = useReviewers();
+  const [wantsOpinion, setWantsOpinion] = useState(false);
+  const [ownReviewer, setOwnReviewer] = useState<string | null>(null);
+  const reviewer = ownReviewer ?? suggested;
+  const cli = activeCliStatus(settings, clis);
+  const estimate = useEstimate({
+    depth,
+    languages: reportLanguages.length,
+    secondOpinion: wantsOpinion,
+  });
   const [setupAttention, setSetupAttention] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +115,10 @@ export function Home() {
   const submit = async () => {
     const q = query.trim();
     if (q.length < 3 || submitting) return;
+    if (!scopeValid) {
+      setError(t("scope.fix"));
+      return;
+    }
     if (needsSetup) {
       setSetupAttention((n) => n + 1);
       return;
@@ -108,6 +135,10 @@ export function Home() {
         ...(settings || ownDepth ? { depth } : {}),
         ...(settings || ownApproval !== null
           ? { require_approval: requireApproval }
+          : {}),
+        ...(hasRunExtras && scope !== NO_SCOPE ? { scope } : {}),
+        ...(hasRunExtras && wantsOpinion && reviewer
+          ? { second_opinion: { enabled: true, model: reviewer } }
           : {}),
       });
       keepQuestion("");
@@ -168,9 +199,10 @@ export function Home() {
             value={depth}
             onChange={setOwnDepth}
           />
+          <RunEstimate estimate={estimate} cli={cli} className="mt-2" />
           <QuotaHint
-            cli={activeCliStatus(settings, clis)}
-            heavy={depth === "deep" || depth === "exhaustive"}
+            cli={cli}
+            heavy={!estimate && (depth === "deep" || depth === "exhaustive")}
           />
         </div>
 
@@ -204,13 +236,43 @@ export function Home() {
           </p>
         </fieldset>
 
-        <div className="mt-4 border-t border-[var(--color-border)] pt-4">
+        {hasRunExtras && (
+          <div className="mt-4 border-t border-[var(--color-border)] pt-2">
+            <ScopeControls
+              value={scope}
+              onChange={setScope}
+              onValidChange={setScopeValid}
+            />
+          </div>
+        )}
+
+        <div
+          className={cn(
+            "space-y-4 border-t border-[var(--color-border)] pt-4",
+            hasRunExtras ? "mt-2" : "mt-4",
+          )}
+        >
           <CheckboxRow
             label={t("home.requireApproval")}
             hint={t("home.requireApprovalHint")}
             checked={requireApproval}
             onChange={setOwnApproval}
           />
+          {hasRunExtras && (
+            <div>
+              <CheckboxRow
+                label={t("opinion.get")}
+                hint={t("opinion.homeHint")}
+                checked={wantsOpinion}
+                onChange={setWantsOpinion}
+              />
+              {wantsOpinion && (
+                <div className="mt-3">
+                  <ReviewerPicker value={reviewer} onChange={setOwnReviewer} />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">

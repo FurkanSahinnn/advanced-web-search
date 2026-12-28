@@ -4,6 +4,7 @@ import type { ScoreBreakdown, SourceOut } from "../lib/types";
 import { useLang } from "../lib/i18n";
 import { Badge } from "./ui/badge";
 import { Select } from "./ui/select";
+import { IntegrityBadge } from "./SourceIntegrity";
 import { SourceCard } from "./SourceCard";
 import { cn } from "../lib/cn";
 
@@ -218,6 +219,7 @@ export function SourceTable({
                             {t("source.cited")}
                           </span>
                         )}
+                        <IntegrityBadge source={s} compact />
                         <span className="truncate text-xs text-[var(--color-fg)]">
                           {s.title ?? s.canonical_id}
                         </span>

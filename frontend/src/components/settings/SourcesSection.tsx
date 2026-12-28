@@ -1,6 +1,7 @@
 import { useLang } from "../../lib/i18n";
 import type { ProviderStatus, SettingsOut } from "../../lib/types";
 import { GithubTokenCard } from "../GithubTokenCard";
+import { Notice } from "../ui/notice";
 import { Group, SectionHeader } from "./shared";
 import { StateDot } from "./StateDot";
 
@@ -41,6 +42,7 @@ export function SourcesSection({ settings }: { settings: SettingsOut }) {
             </ul>
           </Group>
         ))}
+        <Notice title={t("sources.reranker")}>{t("sources.rerankerText")}</Notice>
       </div>
     </div>
   );

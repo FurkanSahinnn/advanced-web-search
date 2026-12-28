@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, X, Terminal, ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "../lib/cn";
@@ -6,7 +12,9 @@ import { api } from "../lib/api";
 import { useRunStream } from "../lib/sse";
 import type { RunStatus } from "../lib/sse";
 import { useLang } from "../lib/i18n";
+import { activeCliStatus } from "../lib/models";
 import { useModelReadiness } from "../lib/readiness";
+import { useSettings } from "../lib/settings-store";
 import { useUsesPlan } from "../lib/usage";
 import type {
   ApprovalDecision,
@@ -21,8 +29,16 @@ import { TerminalLog } from "../components/TerminalLog";
 import { NoModelBanner } from "../components/NoModelBanner";
 import { RunRecovery } from "../components/RunRecovery";
 import { RunWarnings } from "../components/RunWarnings";
+import { toDepth } from "../components/DepthPicker";
 import { ExportMenu } from "../components/ExportMenu";
 import { TopicGraph } from "../components/TopicGraph";
+import { RunEstimate, useEstimate } from "../components/RunEstimate";
+import { RunScope } from "../components/ScopeControls";
+import { SecondOpinion } from "../components/SecondOpinion";
+import {
+  IntegrityBanner,
+  IntegrityCoverage,
+} from "../components/SourceIntegrity";
 import { ApprovalPanel } from "../components/ApprovalPanel";
 import { ReportView } from "../components/ReportView";
 import { AskReport } from "../components/AskReport";
@@ -76,7 +92,18 @@ export function Research() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
+  const refresh = useCallback(
+    () => api.getProject(projectId!).then(setDetail, () => {}),
+    [projectId],
+  );
+
   const stream = useRunStream(runId);
+  // Verdicts, reviews and retraction notices are stored, not streamed.
+  const finished = stream.status === "finished";
+  const isStale = !!detail?.latest_run && !detail.latest_run.finished_at;
+  useEffect(() => {
+    if (finished && isStale) void refresh();
+  }, [finished, isStale, refresh]);
   const usesPlan = useUsesPlan(detail?.latest_run?.config);
 
   // Clear the local "cancelling" flag once the run actually reports cancelled.
@@ -88,7 +115,17 @@ export function Research() {
   const mergedSources = useMemo<SourceOut[]>(() => {
     const map = new Map<number, SourceOut>();
     for (const s of detail?.sources ?? []) map.set(s.id, s);
-    for (const [id, s] of stream.sources) map.set(id, { ...map.get(id), ...s });
+    for (const [id, s] of stream.sources) {
+      const stored = map.get(id);
+      map.set(id, {
+        ...stored,
+        ...s,
+        // A streamed source can be older than its retraction check.
+        integrity: stored?.integrity?.checked
+          ? stored.integrity
+          : (s.integrity ?? stored?.integrity),
+      });
+    }
     return [...map.values()];
   }, [detail?.sources, stream.sources]);
 
@@ -360,6 +397,10 @@ export function Research() {
         />
       )}
       <RunWarnings warnings={stream.warnings} />
+      <RunScope
+        config={detail.latest_run?.config}
+        className="shrink-0 border-b border-[var(--color-border)] px-4 py-2"
+      />
 
       {/* 3-region layout — resizable columns (drag the dividers) */}
       <div
@@ -407,6 +448,7 @@ export function Research() {
                 stream.approvalTree.length ? stream.approvalTree : subtopics
               }
               onApprove={onApprove}
+              estimate={<ApprovalEstimate detail={detail} />}
             />
           ) : (
             <Tabs
@@ -457,6 +499,25 @@ export function Research() {
                     streaming={isStreaming}
                     sources={mergedSources}
                     verdicts={verdictBySourceId}
+                    header={
+                      <>
+                        <IntegrityBanner
+                          sources={mergedSources}
+                          citedIds={citedSourceIds}
+                          references={report?.references}
+                          className="mb-4"
+                        />
+                        {runId != null && (
+                          <SecondOpinion
+                            detail={detail}
+                            runId={runId}
+                            finished={finished}
+                            events={stream.events}
+                            refresh={refresh}
+                          />
+                        )}
+                      </>
+                    }
                   />
                   {/* Grounded follow-up Q&A over this run's own sources. Shown
                       once a report exists and the run is no longer streaming. */}
@@ -501,6 +562,12 @@ export function Research() {
             </span>
           </div>
           <SourceDiversity sources={mergedSources} />
+          {finished && (
+            <IntegrityCoverage
+              sources={mergedSources}
+              className="border-b border-[var(--color-border)] px-3 py-2"
+            />
+          )}
           <SourceTable
             sources={mergedSources}
             citedSourceIds={citedSourceIds}
@@ -530,6 +597,28 @@ export function Research() {
         height={consoleH.size}
       />
     </div>
+  );
+}
+
+/** What the approved plan will probably use. */
+function ApprovalEstimate({ detail }: { detail: ProjectDetail }) {
+  const { settings, clis } = useSettings();
+  const run = detail.latest_run;
+  const config = run?.config;
+  const opinion = config?.second_opinion as { enabled?: boolean } | null;
+  const estimate = useEstimate(
+    run && {
+      depth: toDepth((config?.depth as string) ?? settings?.depth),
+      languages: Math.max(1, detail.project.report_languages.length),
+      secondOpinion: !!opinion?.enabled,
+      runId: run.id,
+    },
+  );
+  return (
+    <RunEstimate
+      estimate={estimate}
+      cli={activeCliStatus(settings, clis, config)}
+    />
   );
 }
 

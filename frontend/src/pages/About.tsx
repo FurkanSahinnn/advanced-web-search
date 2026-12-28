@@ -35,6 +35,7 @@ import {
   CardDescription,
 } from "../components/ui/card";
 import { Tabs, TabsContent } from "../components/ui/tabs";
+import { VersionCard } from "../components/VersionCard";
 import { MermaidDiagram } from "../components/MermaidDiagram";
 import { cn } from "../lib/cn";
 
@@ -468,6 +469,7 @@ export function About() {
         <p className="max-w-2xl text-sm leading-relaxed text-[var(--color-muted)]">
           {t("about.intro")}
         </p>
+        <VersionCard className="mt-4 max-w-2xl" />
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)}>
