@@ -2,419 +2,379 @@
 
 **[English](README.md) · 🌐 Türkçe**
 
-> Bir araştırma sorusunu, web **ve** akademik literatür genelinde kaynakçası doğrulanmış bir
-> rapora dönüştüren; **tamamen yerel çalışan**, hesap/giriş gerektirmeyen, çok-ajanlı bir
-> **derin araştırma çalışma tezgâhı**. Kaynakları **popülerliğe değil, kaliteye** göre puanlar
-> ve yaptığı her adımı şeffaf biçimde gösterir.
+Bir soru sorun. Uygulama akademik dizinlerde ve web'de arar, bulduklarını puanlar, numaralı atıfları olan
+bir rapor yazar ve ardından atıflı iddiaları kaynakların metniyle karşılaştırır.
 
-Kutudan çıktığı haliyle **sıfır API anahtarı** ile çalışır (anahtarsız web + akademik kaynaklar ve
-yerel bir Ollama modeli). Bir bulut anahtarı eklediğiniz an modeli otomatik olarak yükseltir.
-Her şey — projeler, çalıştırmalar, kaynaklar, embedding'ler, iddialar ve raporlar — tek bir yerel
-SQLite dosyasında durur.
+Kendi bilgisayarınızda çalışır ve tarayıcıda açılır. Dil modeli olarak zaten kullandığınız Claude Code,
+Codex veya OpenCode'u, Ollama ile yerel bir modeli, kendi sunucunuzu ya da API anahtarıyla bir bulut
+sağlayıcısını seçebilirsiniz. Uygulamada hesap açılmaz, kullanım verisi toplanmaz.
 
----
+![Tamamlanmış bir rapor: kaynaklar, atıf kontrolünün sonucu ve ikinci görüş](assets/screenshots/tr/report.png)
 
-## Ekran görüntüleri
+*Bütün görsellerde uydurma örnek veriler var. İçlerindeki çalışmalar, yerler ve kullanım limitleri gerçek değildir.*
 
-**Ana sayfa — araştırma sorunuzu yazın, arama derinliğini ve rapor dil(ler)ini seçin**
+- [Ne yapar, ne yapmaz](#ne-yapar-ne-yapmaz)
+- [Kurulum ve başlatma](#kurulum-ve-başlatma)
+- [Claude, Codex veya OpenCode aboneliğinizi kullanın](#claude-codex-veya-opencode-aboneliğinizi-kullanın)
+- [Diğer modeller](#diğer-modeller)
+- [Özellikler](#özellikler)
+- [Kendi ajanınızdan kullanın (MCP)](#kendi-ajanınızdan-kullanın-mcp)
+- [Ayarlar ve veri klasörü](#ayarlar-ve-veri-klasörü)
+- [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik)
+- [Docker](#docker)
+- [Lisanslar](#lisanslar)
+- [Geliştirme](#geliştirme)
 
-![Advanced Web Search — ana sayfa](assets/screenshots/01-home.png)
+## Ne yapar, ne yapmaz
 
-**Canlı araştırma — ajan izi, konu grafiği ve puanlanmış kaynaklar gerçek zamanlı akar**
+1. **Planlar.** Model, sorunuzu alt sorulara böler. Arama başlamadan önce planı düzenleyebilirsiniz.
+2. **Arar.** OpenAlex, Crossref, arXiv, Europe PMC, Semantic Scholar, DOAJ, PubMed ve web'de arar; hiçbiri
+   için anahtar gerekmez. Bulabildiği açık erişimli tam metinleri okur.
+3. **Puanlar.** İlgi, otorite, güncellik, atıf etkisi ve kanıt türüne bakar. Bir kaynağın neden tutulduğunu veya
+   elendiğini görebilir, ağırlıkları değiştirebilirsiniz.
+4. **Yazar.** Raporu, tutulan kaynaklardan alınan bölümlere dayanarak yazar.
+5. **Kontrol eder.** Bir model, atıflı iddiaları kaynak metniyle karşılaştırır ve her birini *destekliyor*,
+   *kısmen destekliyor*, *desteklemiyor* veya *kontrol edilemedi* diye işaretler. Çok sayıda iddia tutmazsa rapor
+   bir kez yeniden yazılır.
 
-![Advanced Web Search — canlı araştırma](assets/screenshots/02-research.png)
+Şu sınırları aklınızda tutun:
 
-**Atıflı rapor — satır içi [n] atıfları ve bir uzlaşı özeti içeren sentezlenmiş yanıt**
+- **Yalnızca atıflı iddialar kontrol edilir.** Atıfı olmayan cümleler kontrol edilmez. Bir araştırmadaki kontrol sayısı da
+  sınırlıdır: *Hızlı* derinlikte 20, *Standart*ta 30, *Derin*de 40, *Kapsamlı*da 60.
+- **Kontrol yanılabilir.** Bunu bir dil modeli yapar ve kaynağı yanlış okuyabilir. Kalite puanı uygulamanın kendi
+  ölçümüdür, raporun doğru olduğunu kanıtlamaz.
+- **Atıfın rengi kaynağa aittir.** Aynı kaynağa birkaç kez atıf yapıldıysa bütün işaretler o kaynağın en sorunlu
+  sonucunu gösterir. Üstteki "iddia destekli" sayısına kısmen desteklenenler de dahildir.
+- **Ücretli makalelerin çoğunda yalnızca özet okunur.**
+- **Kaynağın puanı, soruya ne kadar uygun olduğunu gösterir**, doğru olup olmadığını değil.
 
-![Advanced Web Search — tamamlanmış rapor](assets/screenshots/03-report.png)
+Önemli bir karar için kaynakların kendisini okuyun.
 
----
+## Kurulum ve başlatma
 
-## İçindekiler
+PyPI paketi henüz yok, bu yüzden bu deponun bir kopyasından kurulur. Konteyner kullanmak isterseniz
+[Docker](#docker) bölümüne bakın.
 
-- [Ekran görüntüleri](#ekran-görüntüleri)
+Gerekenler:
 
-1. [Bu proje neden var](#1-bu-proje-neden-var)
-2. [Proje yapısı](#2-proje-yapısı)
-3. [Kurulum ve hazırlık](#3-kurulum-ve-hazırlık)
-   - [Docker ile çalıştırma](#docker-ile-çalıştırma-dağıtım-için-önerilir)
-4. [Yapılandırma](#4-yapılandırma)
-5. [Mimari referansı](#5-mimari-referansı)
-6. [Lisans](#6-lisans)
+- **Python 3.11–3.14.** [uv](https://docs.astral.sh/uv/) kuruluysa gerektiğinde Python'ı kendisi indirir.
+- **Node.js 20 veya üstü.** Kurulum sırasında web sayfasını derlemek için.
+- Metinleri arayıp sıralayan iki yerel model için **yaklaşık 3,4 GB** boş yer, ayrıca kurulan paketler için yer.
 
----
-
-## 1. Bu proje neden var
-
-Bugün "araştırma" çoğunlukla iki yerden birinde yapılıyor ve ikisi de ciddi iş için yetersiz:
-
-**🔎 Popülerliğe göre sıralayan arama motorları** şu soruyu yanıtlar: *"en çok tıklanan / en iyi
-optimize edilmiş / en çok reklamı yapılan nedir?"* — *"sorum için en güvenilir, en güncel ve en
-ilgili olan nedir?"* değil. Elinize, hiçbir gerekçe içermeyen, akademik derinliği olmayan ve dün
-ne bulduğunuzu hatırlamayan bir bağlantı listesi geçer.
-
-**💬 Bulut sohbet / "derin araştırma" araçları** ise kapalı kutudur: metninizi üçüncü bir tarafa
-gönderir, bir kaynağın *neden* seçildiğini gizler, token harcamadan önce yönlendirilemez, kendi
-atıflarını nadiren yeniden denetler ve hiçbirini sizin makinenizde tutmaz.
-
-**Advanced Web Search, sonuca güvenmesi gereken araştırmacı için tasarlandı.** Şöyle:
-
-| | Pratikte ne anlama geldiği |
-| --- | --- |
-| **Yerel-öncelikli ve gizli** | Embedding, yeniden sıralama, depolama ve arama tamamen sizin makinenizde çalışır. Metniniz makineden çıkmak zorunda değildir. Hesap yok, telemetri yok. |
-| **Popülerlik değil, kalite** | Tutulan her kaynak beş şeffaf sinyalle puanlanır (ilgililik, otorite, güncellik, atıf etkisi, kanıt türü) ve bir *"neden tutuldu"* dökümü gösterir — asla kapalı bir sıralama değil. |
-| **Akademik + web, paralel** | Anahtarsız web araması **ve** yedi akademik veritabanı (OpenAlex, Crossref, arXiv, Europe PMC, Semantic Scholar, DOAJ, PubMed) aynı anda taranır. |
-| **Yönlendirilebilir** | İnsan-döngüde **onay kapısı**, pahalı arama başlamadan *önce* iç içe alt-konu planını düzenlemenize izin verir. |
-| **Kendini denetleyen** | **Çelişkili (adversarial) doğrulayıcı**, her satır-içi atfı kaynağın *gerçek metniyle* karşılaştırır (embedding ön-elemesi + LLM entailment) ve *destekleniyor / kısmen / desteklenmiyor / doğrulanamaz* olarak etiketler — bağlantı canlılığından ayrı tutulur — desteksiz iddialar revizyona geri gönderilir. |
-| **Çelişkiye duyarlı & izlenebilir** | Rapor, kaynakların yalnızca uzlaştığı değil **çeliştiği** yerleri de gösterir; kanıt tek bir **alan adında** yoğunlaşınca (eko-oda) uyarır; ve atılan her sorgunun, tutulan/elenen her kaynağın tam bir **araştırma izini** sunar. |
-| **Uyarlanır & öz-değerlendiren** | Kapsam, **reranker güveniyle (CRAG)** notlanır — zayıf alt-sorulara hedefli bir ek tur açılır, iyi kapsananlarda döngü bütçeyi harcamadan erken biter; her rapor referanssız bir **kalite skorkartı** taşır (temellendirme, atıf hassasiyeti/kapsamı, yanıt-ilgisi, kaynak çeşitliliği). |
-| **Öğrenen yeniden denemeler** | Desteksiz bir iddia kısa bir **reflexion** notu bırakır ve bu not *hedefli* bir yeniden aramayı yönlendirir; çekişmeli bir karar **daha güçlü bir modelle** yeniden denetlenir — körlemesine değil, öğrenen yeniden denemeler. Getirimde ayrıca **bağlamsal** parça ön-ekleri + çoklu-sorgu (paraphrase / step-back) genişletme kullanılır. |
-| **Maliyet şeffaf** | Koşu başına **token + maliyet** kullanımı izlenir ve ajan izinde canlı gösterilir — yerel Ollama'da ücretsiz, bulut anahtarında tahmini $. |
-| **Rapora sor** | Koşudan sonra, **yalnızca** o koşunun kaynaklarından yanıtlanan (atıflı, yoksa dürüstçe "bulunamadı") takip soruları sorabilirsin. |
-| **Çok dilli** | Güçlü **Türkçe** desteğiyle yerel `multilingual-e5-large` embedding'leri; iki dilli TR/EN arayüz; raporlar **bir veya birden çok dilde paralel** üretilebilir. |
-| **Kalıcı** | Projeler, çalıştırmalar, kaynaklar, iddialar ve raporlar SQLite'ta saklanır ve tekrar açılabilir — bir sorgudan sonra hiçbir şey atılmaz. |
-| **Rehberli kurulum, tek-komut başlatma** | `./setup.ps1` (veya `./setup.sh`) bir kez kurar ve derler; ardından `./start.ps1` / `./start.sh` anında başlatır. curl-pipe-bash yok. |
-
-Karşılaştırma noktası **Feynman** (yalnızca arXiv, yalnızca terminal, buluta bağımlı bir CLI).
-Advanced Web Search; kalıcı depolama ve doğrulanabilir atıflara sahip, GUI-öncelikli, çevrimdışı
-çalışabilen, çok-veritabanlı bir alternatiftir.
-
----
-
-## 2. Proje yapısı
-
-### Görsel — depo düzeni
-
-```
-advanced-web-search/
-├── backend/
-│   └── advanced_web_search/        # Python paketi (FastAPI + LangGraph)
-│       ├── api/                    # FastAPI uygulaması + router'lar
-│       │   ├── main.py             #   uygulama fabrikası, SPA mount, /api bağlama
-│       │   ├── routes_research.py  #   çalıştırma başlat, SSE iz akışı, onay/iptal
-│       │   ├── routes_projects.py  #   proje CRUD + çalıştırma başına raporlar
-│       │   ├── routes_sources.py   #   kaynaklar, kaynak başına atıf, raporlar
-│       │   ├── routes_settings.py  #   model/ağırlık ayarları, LLM bağlantı testi
-│       │   └── routes_export.py    #   BibTeX / RIS / CSL / Markdown / yazdırılabilir HTML
-│       ├── graph/                  # çok-ajanlı orkestrasyon grafiği
-│       │   ├── builder.py          #   LangGraph DAG'ı + HITL interrupt + döngüler
-│       │   ├── runner.py           #   çalıştırmayı sürer, devam ettirir, olay akıtır
-│       │   ├── state.py            #   ResearchState (tipli paylaşılan durum)
-│       │   ├── events.py           #   SSE olay yayıcı
-│       │   └── nodes/              #   her ajan için bir dosya:
-│       │       ├── planner.py      #     soruyu alt-konulara böler
-│       │       ├── moderator.py    #     eksik açıları ekler (STORM tarzı)
-│       │       ├── approval.py     #     insan-döngüde onay kapısı (interrupt)
-│       │       ├── researcher.py   #     paralel fan-out + sorgu genişletme + tam metin
-│       │       ├── ranker.py       #     çok-sinyalli puanlama + filtreleme
-│       │       ├── gap.py          #     eksik analizi → yeni tur için geri döngü
-│       │       ├── synthesizer.py  #     atıflı raporu yazar (çoklu-dil) + uzlaşı/anlaşmazlıklar
-│       │       ├── verifier.py     #     çelişkili yeniden denetim: bağlantı canlılığı + iddia entailment
-│       │       └── finalizer.py    #     paketler + çalıştırmayı bitirir
-│       ├── sources/                # arama sağlayıcıları (base + registry + 13 sağlayıcı)
-│       │   ├── web_*.py            #   DuckDuckGo, SearXNG, Tavily, Brave
-│       │   ├── academic_*.py       #   OpenAlex, Crossref, arXiv, Europe PMC,
-│       │   │                       #   Semantic Scholar, DOAJ, PubMed, CORE, Unpaywall
-│       │   ├── snowball.py         #   atıf kartopu (OpenAlex referans/atıf)
-│       │   └── fulltext.py         #   açık erişim PDF → metin çıkarımı
-│       ├── retrieval/              # tekilleştirme + sqlite-vec vektör deposu
-│       ├── scoring/                # ağırlıklı kaynak sıralayıcı (puan formülü)
-│       ├── embeddings/             # multilingual-e5-large embedder + jina-reranker-v2 (fastembed ONNX)
-│       ├── llm/                    # sağlayıcı yönlendirme (Ollama/bulut) + RAM'e göre model seçimi
-│       ├── db/                     # SQLite şeması, migration'lar, repository'ler
-│       ├── models/                 # Pydantic istek/yanıt şemaları
-│       ├── utils/                  # güvenli HTTP (SSRF koruması) + metin yardımcıları
-│       ├── config.py               # ayarlar, derinlik ön-tanımları, rapor-dili yapılandırması
-│       ├── export.py               # atıf/rapor dışa aktarıcıları
-│       ├── cli.py / __main__.py    # `advanced-web-search` giriş noktası
-│       └── web/                    # derlenmiş SPA (frontend build üretir; git-ignore'lu)
-├── frontend/
-│   └── src/                        # React 19 + Vite + Tailwind tek-sayfa uygulama
-│       ├── pages/                  #   Home, Research, Settings, About (proje yapısı)
-│       ├── components/             #   AgentTrace, TopicGraph, SourceTable, ReportView,
-│       │   │                       #   ResearchTrail, SourceDiversity, ExportMenu, ApprovalPanel, …
-│       │   └── ui/                 #   küçük tasarım-sistemi parçaları (button, card, …)
-│       └── lib/                    #   api istemcisi, SSE akışı, i18n, tipler, diller
-├── scripts/                        # dev.py (eşzamanlı backend+frontend hot reload)
-├── tests/                          # çevrimdışı uçtan-uca grafik testleri (deterministik sahteler)
-├── brand/                          # logo / marka varlıkları
-├── setup.ps1 / setup.sh            # rehberli ilk kurulum (ortam seç, kur, SPA derle)
-├── start.ps1 / start.sh            # tek-komut başlatıcılar (kurulumdan sonra)
-├── Dockerfile                      # çok-aşamalı derleme (SPA + Python runtime)
-├── docker-compose.yml              # tek-komut konteyner dağıtımı
-├── .dockerignore                   # derleme bağlamını yalın tutar
-├── pyproject.toml                  # Python paketi + bağımlılıklar
-└── .env.example                    # tüm (opsiyonel) yapılandırma anahtarları
-```
-
-### Görsel — ajan hattı
-
-```mermaid
-flowchart TD
-  Q(["Soru"]) --> P["🧭 Planner — alt-sorulara böler"]
-  P --> M["🔍 Moderator — eksik açıları ekler (STORM)"]
-  M --> A{"👤 Onay kapısı (insan-döngüde)"}
-  A -->|"kullanıcı düzenler / onaylar"| R["📚 Researcher — paralel fan-out + sorgu genişletme"]
-  R --> RK["⚖️ Ranker — çok-sinyalli puan + filtre"]
-  RK --> G{"🕳️ Eksik analizi — kapsam yeterli mi? (CRAG)"}
-  G -->|"zayıf → yeni tur"| R
-  G -->|"yeterli"| SY["✍️ Synthesizer — atıflı rapor (akışlı, çoklu-dil paralel)"]
-  SY --> V{"🛡️ Verifier — bağlantı canlılığı + iddia↔kaynak çıkarımı"}
-  V -->|"ölü bağlantı → yeniden yaz"| SY
-  V -->|"kaynak desteklemiyor → yeniden araştır"| R
-  V -->|"temiz"| F["✅ Finalizer — paketler + dışa aktarır"]
-  F --> E(["Atıflı rapor"])
-```
-
-### Yazılı — katmanlar nasıl birleşiyor
-
-- **Frontend (`frontend/`)** — üç bölmeli bir React çalışma alanı: canlı bir **ajan izi**
-  (server-sent events), etkileşimli bir **konu grafiği** ve kaynak başına puan rozetleriyle
-  **rapor + kaynak tablosu**. Backend ile yalnızca `/api` (JSON) ve bir SSE akışı üzerinden konuşur.
-- **API (`backend/.../api/`)** — FastAPI hem `/api` altındaki JSON API'yi hem de derlenmiş SPA'yı
-  catch-all olarak sunar; böylece tüm uygulama tek portta tek bir süreçtir.
-- **Orkestrasyon (`backend/.../graph/`)** — bir **LangGraph** durum makinesi yukarıdaki ajan hattını
-  çalıştırır. SQLite'a checkpoint atar (çalıştırma onay kapısında duraklayıp devam edebilir),
-  eksik tamamlama ve atıf onarımı için döngü kurar ve her adımı arayüze akıtır.
-- **Arama ve puanlama (`sources/`, `retrieval/`, `scoring/`, `embeddings/`)** — sağlayıcılar
-  paralel açılır; sonuçlar tekilleştirilir, yerel olarak `multilingual-e5-large` ile embed edilip yeniden
-  sıralanır, Reciprocal Rank Fusion ile anahtar-kelime aramasıyla birleştirilir ve şeffaf
-  ağırlıklı formülle puanlanır.
-- **LLM (`llm/`)** — hibrit bir yönlendirici: varsayılan olarak yerel bir Ollama modeli kullanır ve
-  bir API anahtarı bulunduğu an otomatik olarak bir bulut sağlayıcısına yükseltir.
-- **Depolama (`db/`)** — tek bir SQLite dosyası ilişkisel veriyi **ve** vektör indeksini
-  (`sqlite-vec`) **ve** tam-metin aramayı (FTS5) bir arada tutar. Kopyalayabileceğiniz,
-  yedekleyebileceğiniz veya silebileceğiniz tek bir dosya.
-
----
-
-## 3. Kurulum ve hazırlık
-
-> **Sadece dağıtmak mı istiyorsunuz?** Doğrudan [Docker ile çalıştırma](#docker-ile-çalıştırma-dağıtım-için-önerilir)
-> bölümüne geçin — tek komut, makinede Python/Node kurmaya gerek yok.
-
-### Ön koşullar
-
-- **Python 3.11–3.13** — gerekli (backend çalışma zamanı).
-- **Node 18+ ve `pnpm`** — *opsiyonel*, yalnızca SPA'yı kaynaktan derlemek için gerekir.
-  `backend/advanced_web_search/web/` bir kez oluştuktan sonra çalışma zamanında gerekmez.
-- **Ollama** — *opsiyonel*, tamamen çevrimdışı LLM için <https://ollama.com> adresinden kurun.
-- **API anahtarları** — *opsiyonel*; herhangi bir bulut anahtarı varsayılan modeli yükseltir.
-- **Docker** — *opsiyonel*; aşağıdaki adımların makinede Python ya da Node gerektirmeyen bir
-  alternatifi. Bkz. [Docker ile çalıştırma](#docker-ile-çalıştırma-dağıtım-için-önerilir).
-
-### Adım 1 — Kodu alın
+**macOS ve Linux**
 
 ```bash
 git clone https://github.com/FurkanSahinnn/advanced-web-search.git
 cd advanced-web-search
-```
-
-### Adım 2 — (Önerilir) bir Python ortamı oluşturun
-
-**conda** ile:
-
-```bash
-conda create -n myenv python=3.12 -y
-conda activate myenv
-```
-
-> Bu adımı atlarsanız, `setup` son çare olarak yerel bir `.venv` önerir. Önce bir conda ortamı
-> etkinleştirirseniz, `setup` doğrudan o ortama kurmayı teklif eder.
-
-### Adım 3 — Bir kez kurun, sonra başlatın
-
-İlk kurulum nasıl kuracağınızı sorar (conda / venv / sistem Python), backend'i kurar
-(`pip install -e .`), SPA'yı derler ve seçtiğiniz yorumlayıcıyı `.awsearch_env`'e kaydeder:
-
-**Windows (PowerShell):**
-
-```powershell
-./setup.ps1
-```
-
-**macOS / Linux:**
-
-```bash
 ./setup.sh
-```
-
-Ardından istediğiniz zaman başlatın — bu, kaydedilen ortamı okur ve uygulamayı
-**http://127.0.0.1:8787** adresinde açar (tarayıcınızı açarak):
-
-**Windows (PowerShell):**
-
-```powershell
-./start.ps1
-```
-
-**macOS / Linux:**
-
-```bash
 ./start.sh
 ```
 
-Geçişli bayraklar çalışır, ör. `./start.ps1 --port 9000 --no-browser`.
+**Windows (PowerShell)**
 
-### Adım 4 — (Opsiyonel) tamamen çevrimdışı yerel modeli etkinleştirin
-
-[Ollama](https://ollama.com)'yı kurun, ardından makinenize uygun (otomatik tespit edilen) bir model çekin:
-
-```bash
-ollama pull qwen3:8b      # ~16–32 GB RAM için iyi bir varsayılan
-```
-
-### Adım 5 — (Opsiyonel) bulut API anahtarları ekleyin
-
-```bash
-cp .env.example .env      # ardından .env'i düzenleyip istediğiniz anahtarları açın
-```
-
-Herhangi bir bulut anahtarı (ör. `ANTHROPIC_API_KEY`) eklemek LLM'i otomatik olarak yükseltir —
-başka yapılandırma gerekmez. Bkz. [Yapılandırma](#4-yapılandırma).
-
-### Elle kurulum (başlatıcıyı kullanmak istemezseniz)
-
-```bash
-pip install -e .                          # backend (düzenlenebilir)
-pnpm --dir frontend install               # frontend bağımlılıkları
-pnpm --dir frontend build                 # backend/.../web/ içine derler
-python -m advanced_web_search             # başlat (http://127.0.0.1:8787)
-```
-
-### Geliştirme kipi (hot reload)
-
-```bash
-python scripts/dev.py                     # backend :8787 + Vite :5173 (/api'yi proxy'ler)
-```
-
-Geliştirme sırasında **http://localhost:5173** adresini açın.
-
-### Testleri çalıştırma
-
-```bash
-pip install -e ".[dev]"                   # ruff + pytest + pytest-asyncio
-pytest tests/ -q                          # deterministik, tamamen çevrimdışı (LLM/ağ yok)
-```
-
-### Docker ile çalıştırma (dağıtım için önerilir)
-
-Makineye Python, Node ve pnpm kurmak istemiyorsanız, proje çok-aşamalı bir **Dockerfile** ve bir
-**docker-compose.yml** ile gelir. İmaj hem SPA'yı hem de Python backend'i derler, ardından tüm
-uygulamayı tek bir konteynerden **8787** portunda sunar.
-
-**Ön koşul:** Compose v2.24+ ile [Docker](https://docs.docker.com/get-docker/) (`docker compose version`).
-
-```bash
+```powershell
 git clone https://github.com/FurkanSahinnn/advanced-web-search.git
 cd advanced-web-search
-
-# (opsiyonel) API anahtarları / geçersiz kılmalar — dosya varsa otomatik okunur
-cp .env.example .env        # ardından .env'i düzenleyin
-
-docker compose up --build   # imajı derle ve uygulamayı başlat
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+powershell -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-**http://localhost:8787** adresini açın. Arka planda çalıştırmak için `docker compose up --build -d`
-kullanın; durdurmak için `docker compose down` (verileriniz korunur — aşağıya bakın).
+Uygulama <http://127.0.0.1:8787> adresinde açılır. Durdurmak için terminalde Ctrl+C'ye basın. Seçenekler
+başlatma betiğine yazılır, örneğin `./start.sh --port 9000 --no-browser`.
 
-**Neler kalıcıdır.** Tüm durum — SQLite veritabanı, indirilen embedding-model önbelleği
-(`multilingual-e5-large`, **ilk** çalıştırmada çekilen ~2 GB; bu nedenle ilk çalıştırma daha yavaştır) ve HTTP
-önbelleği — `/data` altına bağlanan adlandırılmış `aws-data` Docker volume'unda durur.
-`docker compose down` ve imaj yeniden derlemelerinden sağ çıkar. Sıfırdan başlamak isterseniz
-yalnızca `docker compose down -v` ile silin.
+`./setup.sh --yes` soru sormadan kurar. conda gibi diğer seçenekleri `./setup.sh --help` listeler. Windows'ta bunların
+adı `-Yes`, `-Method`, `-Models` biçimindedir.
 
-**Bir LLM bağlama.** Uygulama web + akademik kaynaklara karşı anahtarsız çalışır, ancak bir rapor
-için LLM gerekir. İki seçenek:
+**İlk araştırma daha uzun sürer**, çünkü iki yerel model Hugging Face'ten indirilir. Bunu önceden yapmak için
+`./setup.sh --models` (Windows'ta `-Models`) çalıştırın. Modeller olmadan da uygulama çalışır, ama kaynakları
+ortak kelimelere göre arar ve sıralar; bu daha az isabetlidir. Böyle olduğunda bir uyarı gösterilir.
 
-- **Bulut anahtarı (en basit):** `.env` içine ör. `ANTHROPIC_API_KEY=...` koyun ve
-  `docker compose up` çalıştırın — anahtar konteynere aktarılır ve model otomatik yükselir. Başka
-  bir ayar gerekmez.
-- **Yerel Ollama:**
-  - *Host üzerinde Ollama* — compose dosyası konteyneri zaten `http://host.docker.internal:11434`
-    adresine yönlendirir; host kurulumu doğrudan çalışır (`ollama pull qwen3:8b`).
-  - *Paketlenmiş Ollama konteyneri* — opsiyonel servisi başlatın ve içine bir model çekin:
-    ```bash
-    docker compose --profile ollama up --build -d
-    docker compose exec ollama ollama pull qwen3:8b
-    # ardından .env içinde AWSEARCH_OLLAMA_BASE_URL=http://ollama:11434 ayarlayıp yeniden başlatın
-    ```
+**Güncellemek için** `git pull` çalıştırın, sonra kurulumu ve başlatmayı tekrarlayın. Kurulum yalnızca eskiyen
+bölümleri yeniler.
 
-> **İpucu — mevcut yerel önbelleği yeniden kullanın.** Uygulamayı daha önce makinede çalıştırdıysanız,
-> adlandırılmış volume yerine yerel `./data` klasörünüzü bağlayabilirsiniz (böylece konteyner
-> halihazırda indirilmiş modelleri ve veritabanını yeniden kullanır): `docker-compose.yml` içindeki
-> `app` volume'unu `- ./data:/data` olarak değiştirin. **Linux'ta** önce klasörü konteynerin
-> UID `10001` ile çalışan kullanıcısına verin: `sudo chown -R 10001:10001 ./data` (aksi halde
-> yetkisiz süreç veritabanını yazamaz). Docker Desktop'ta (Windows/macOS) buna gerek yoktur.
+## Claude, Codex veya OpenCode aboneliğinizi kullanın
 
-### Kolay kurulum — otomatik güncellenen, derlemesiz
+Bu programlardan biri aynı bilgisayarda kuruluysa ve oturum açtıysanız uygulama onu sizin hesabınızla çalıştırabilir.
+API anahtarı girmezsiniz.
 
-Yalnızca uygulamayı **çalıştırmak** ve hep güncel kalmak isteyen, kod bilmeyen kullanıcılar için. Bu
-yol GitHub Container Registry'den **hazır bir imaj** çeker; yani **klonlanacak kaynak ya da derlenecek
-bir şey yoktur**. Küçük bir [Watchtower](https://containrrr.dev/watchtower/) yardımcısı, yeni bir sürüm
-yayınlandığında uygulamayı otomatik olarak günceller.
+| Program | Kurulum | Oturum açma | Sürüm |
+| --- | --- | --- | --- |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` | 2.1.358 ile geliştirildi |
+| Codex | `npm install -g @openai/codex` | `codex login` | 0.179.0 veya üstü |
+| OpenCode | `npm install -g opencode-ai` | `opencode auth login` | 1.19.6 ve 2.6.7 ile geliştirildi |
 
-**Ön koşul:** Compose v2 ile Docker. Yalnızca **`docker-compose.user.yml`** dosyasına ihtiyacınız var
-([buradan indirin](https://github.com/FurkanSahinnn/advanced-web-search/blob/main/docker-compose.user.yml)).
+1. Programı kurun ve terminalde oturum açın.
+2. Ana sayfada ya da *Ayarlar → Sağlayıcılar* bölümünde programı seçin. Uygulama bu programları kendiliğinden
+   seçmez.
+3. İsterseniz *Ayarlar → Roller* bölümünde planlama, yazım ve kontrol için ayrı modeller seçin. Claude Code ve Codex için
+   hazır dağılımlar var: *Dengeli*, *En iyi* ve *Ekonomik*. OpenCode'da modelleri kendiniz seçersiniz.
+
+![Ana sayfada program ve model seçimi](assets/screenshots/tr/home.png)
+
+Uygulamanın neleri bulduğunu görmek için `./start.sh doctor` (Windows: `.\start.ps1 doctor`) çalıştırın. Bu komut
+hiçbir modele istek göndermez.
+
+**Neyi harcar?** Her çağrı, planınızın limitinden ya da o sağlayıcıdaki hesabınızdan düşer. Uygulama başlamadan önce
+tahmini çağrı sayısını gösterir. Claude Code ve Codex'te, program bildiriyorsa kalan limitinizi de gösterir. Tek rapor
+diliyle *Hızlı* bir araştırma normalde 6–8, *Derin* bir araştırma 12–20 çağrı yapar.
+
+**Limit dolduğunda** veya oturumunuz kapandığında araştırma duraklar, o ana kadar yapılanlar saklanır. Sonra devam
+ettirebilir ya da başka bir sağlayıcıyla sürdürebilirsiniz. Uygulama bu durumda kendiliğinden başka modele geçmez.
+
+**Uygulama programı nasıl çalıştırır:**
+
+- Her çağrı, boş bir klasörde yeni bir işlemdir. Modele hiçbir araç verilmez: dosya, kabuk ve web erişimi yoktur.
+  MCP sunucularınız, eklentileriniz ve talimat dosyalarınız devre dışı kalır. Bu önemlidir, çünkü okuduğu metinler
+  tanınmayan web sayfalarından gelir. Uygulama, bu şekilde çalıştırılamayan sürümleri kullanmayı reddeder.
+- Uygulama oturum bilgilerinizi hiçbir zaman okumaz ve saklamaz; program kendi oturumunu kullanır. OpenCode için `opencode.json`
+  dosyanızdaki model sağlayıcı bölümünü okuyup saklamadan OpenCode'a iletir.
+- API anahtarları programın ortamından çıkarılır. Böylece orada tanımlı bir anahtar yanlışlıkla ücretlendirilmez.
+- Yönetici kuralları ile programın kendi tuttuğu kayıtlar ve gönderdiği veriler uygulamanın denetiminde değildir.
+
+**Bu tür kullanım için sağlayıcınızın koşullarına uymanız gerekir.** Koşullar farklıdır ve değişebilir; başlamadan önce
+okuyun. Bu proje bağımsızdır; Anthropic, OpenAI ve OpenCode tarafından incelenmemiş ve onaylanmamıştır.
+
+**Docker'da çalışmaz.** Konteyner, bilgisayarınızdaki programları başlatamaz. Onları kullanmak için uygulamayı doğrudan
+bilgisayarınıza kurun.
+
+**Neler denendi:**
+
+- Claude Code: gerçek yanıtlarla denendi.
+- Codex ve OpenCode: gerçek programlarla denendi, ama eksiksiz yanıtlar gerçek hizmetten değil, model sunucusunun yerine geçen
+  yerel bir sunucudan geldi.
+- Windows ve macOS: ikisi için de otomatik denetimler hazır, ama uygulamayı orada henüz kimse elle denemedi.
+
+Çalışmayan bir şey olursa `doctor` çıktısıyla birlikte bir issue açın. Önce hesap adınızı ve klasör yollarını silin.
+
+## Diğer modeller
+
+![Sağlayıcı ayarları](assets/screenshots/tr/providers.png)
+
+- **Ollama.** [ollama.com](https://ollama.com) adresinden kurun ve bir model indirin, örneğin `ollama pull qwen3:8b`.
+  Ayarlar, belleğinize uygun bir model önerir.
+- **Kendi sunucunuz.** LM Studio, llama.cpp veya vLLM gibi OpenAI uyumlu bir sunucu.
+- **API anahtarı.** Anthropic, OpenAI, Google Gemini, Groq, DeepSeek veya OpenRouter. Anahtarı bir
+  [`.env` dosyasına](#ayarlar-ve-veri-klasörü) yazın ya da ayarlarda girin; ayarlarda girilen anahtar bir ana parolayla
+  şifrelenir. Parolayı uygulamayı her başlattığınızda yeniden girersiniz.
+
+*Otomatik*, şu sırayla ilk kullanılabilir olanı alır: anahtarı olan bulut sağlayıcısı, kendi sunucunuz, Ollama. Bulut
+sağlayıcısı ya da kendi sunucunuz hata verirse ve Ollama'da uygun bir model varsa uygulama onu kullanır ve bunu size
+bildirir. Ollama'yı kendi ayarlarından kapatabilirsiniz.
+
+## Özellikler
+
+- **İkinci görüş.** Başka bir model, aynı iddiaları aynı kaynak bölümleriyle, ilk sonucu görmeden kontrol eder. Uygulama
+  varsayılan olarak başka bir şirketin modelini arar. İki modelin ayrıştığı yerler raporda gösterilir. Aynı sonuca
+  varmaları kanıt değildir: ikisi de aynı kaynağı yanlış okuyabilir.
+- **Geri çekilen yayın uyarısı.** DOI'si olan yayınlar, Retraction Watch verilerini de içeren Crossref'te ve OpenAlex'te
+  sorgulanır. Geri çekilenler işaretlenir ve alt sıralara iner. "Bildirim bulunamadı" yayının sağlam olduğu
+  anlamına gelmez; uygulama denetleyemediği yayınları belirtir.
+- **Arama kapsamı.** Aramayı yalnızca web veya akademik kaynaklarla, belirli sitelerle ya da bir dönemle sınırlayın.
+- **Tahmin.** Başlamadan önce beklenen çağrı sayısını görürsünüz. Aynı türden üç araştırma tamamlandıktan sonra tahmin
+  kendi araştırmalarınıza dayanır.
+- **Arka planda çalışma.** Tarayıcı sekmesini kapatabilirsiniz. Uygulamanın kendisi kapanırsa araştırma sonradan
+  sürdürülebilir.
+- **Birden fazla rapor dili.** Rapor Türkçe, İngilizce, İspanyolca, Fransızca, Almanca, Arapça, Rusça ve Çince
+  yazılabilir; bir araştırmada en çok beş dil seçilir. Arayüz Türkçe ve İngilizcedir.
+- **Rapora sor.** Ek sorular yalnızca o araştırmanın kaynaklarından yanıtlanır.
+- **Dışa aktarma.** PDF (yazdırma penceresinden), Markdown, HTML, BibTeX, RIS ve CSL-JSON.
+- **Depo keşfi.** Neye ihtiyacınız olduğunu yazın; uygulama GitHub depolarını bulur, puanlar ve açıklar. Token
+  gerekmez, ama token olmadan GitHub limitleri düşüktür.
+
+Küçük ekranda da çalışır:
+
+<img src="assets/screenshots/tr/phone.png" alt="Dar ekranda bir rapor" width="300">
+
+## Kendi ajanınızdan kullanın (MCP)
+
+Claude Code, Codex ve OpenCode bu uygulamayı bir araç olarak kullanabilir: kaynak arar, araştırma başlatır, biten raporları
+okur, onlara soru sorar ve depo bulur. **Uygulama açık olmalıdır.**
+
+Bilgisayarınıza uygun komutları *Ayarlar → MCP* bölümü gösterir. Bu depodan yapılan bir kurulumda macOS ve Linux için
+şöyledir:
 
 ```bash
-# docker-compose.user.yml dosyasını boş bir klasöre koyun
-# (isteğe bağlı: yanına API anahtarları içeren bir .env), sonra:
+claude mcp add --scope user advanced-web-search -- /path/to/advanced-web-search/.venv/bin/advanced-web-search mcp
+codex mcp add advanced-web-search -- /path/to/advanced-web-search/.venv/bin/advanced-web-search mcp
+opencode mcp add advanced-web-search -- /path/to/advanced-web-search/.venv/bin/advanced-web-search mcp
+```
+
+OpenCode 2'de `add` sözcüğünden sonra `--global` da gerekir. Windows'ta program
+`.venv\Scripts\advanced-web-search.exe` yolundadır.
+
+Ajan ayarları değiştiremez, anahtarları okuyamaz ve hiçbir şeyi silemez. Başlattığı araştırmalar uygulamada seçili modeli
+kullanır, plan için onayınızı beklemez ve limitlerinizden düşer.
+
+## Ayarlar ve veri klasörü
+
+Başlamak için ayar yapmanız gerekmez. Anahtarlar ve diğer seçenekler için `.env.example` dosyasını `.env` adıyla
+kopyalayıp düzenleyin, sonra uygulamayı yeniden başlatın.
+
+Uygulama `.env` dosyasını şu yerlerden okur. Aynı ad birden fazla yerde varsa önceki yer geçerlidir; gerçek ortam
+değişkenleri hepsinden önce gelir:
+
+1. bu deponun klasörü (uygulamayı oradan çalıştırıyorsanız)
+2. kullanıcı klasörü:
+   - Linux: `~/.local/share/advanced-web-search`
+   - macOS: `~/Library/Application Support/advanced-web-search`
+   - Windows: `%LOCALAPPDATA%\advanced-web-search`
+3. `AWSEARCH_DATA_DIR` başka bir yeri gösteriyorsa o veri klasörü
+
+Uygulamayı başka bir klasörden başlatırsanız oradaki `.env` **okunmaz**, çünkü indirilmiş bir projeye ait olabilir. Hangi
+dosyaların okunduğu ve verilerin nerede olduğu açılış çıktısında yazar.
+
+**Veri klasöründe** veritabanı, indirilen modeller ve web isteklerinin önbelleği bulunur. Uygulama şunlardan ilk
+uygun olanı kullanır:
+
+1. `AWSEARCH_DATA_DIR`
+2. eski bir sürümden kalan veritabanı varsa bu depodaki `data/`
+3. yukarıdaki kullanıcı klasörü
+
+Yedek almak için uygulamayı kapatın ve veri klasöründeki `lumina.db` dosyasını kopyalayın.
+
+| Değişken | İşlevi |
+| --- | --- |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` | Bulut modelleri. *Otomatik* bu sırayı izler. |
+| `AWSEARCH_OLLAMA_BASE_URL`, `AWSEARCH_LOCAL_MODEL` | Ollama'nın adresi ve kullanılacak model |
+| `AWSEARCH_CLI_CONCURRENCY` | Aynı programdan en çok kaç işlemin birlikte çalışacağı (varsayılan 2) |
+| `TAVILY_API_KEY`, `BRAVE_API_KEY`, `AWSEARCH_SEARXNG_URL` | Ek web araması |
+| `CORE_API_KEY` | CORE'da da arar |
+| `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `GITHUB_TOKEN` | Bu hizmetlerde daha yüksek limit |
+| `AWSEARCH_CONTACT_EMAIL` | Bazı akademik hizmetlerin istediği iletişim adresi. Web sayfaları dahil bütün kaynaklara giden isteklere eklenir. |
+| `AWSEARCH_RERANK_MODEL` | Başka bir sıralama modeli, bkz. [Lisanslar](#lisanslar) |
+| `HF_TOKEN` | Model indirmek için Hugging Face token'ı |
+| `AWSEARCH_HOST`, `AWSEARCH_PORT`, `AWSEARCH_ALLOWED_HOSTS` | Uygulamanın dinlediği adres ve açılabileceği diğer adlar |
+| `AWSEARCH_DATA_DIR`, `AWSEARCH_LOG_LEVEL` | Veri klasörü ve günlük ayrıntısı |
+
+## Güvenlik ve gizlilik
+
+**Uygulamayı internete açmayın. Giriş ekranı yoktur.** Uygulamaya ulaşabilen herkes araştırmalarınızı okuyabilir,
+sizin hesabınızla araştırma başlatabilir ve ayarları değiştirebilir.
+
+- `127.0.0.1` adresini dinler, yani başka bilgisayarlar ulaşamaz.
+- Tanımadığı bir adla gelen istekleri ve başka sitelerden gelen API isteklerini reddeder. Böylece ziyaret ettiğiniz bir
+  sayfa uygulamayı kullanamaz.
+- **Aynı bilgisayarın diğer kullanıcıları**, uygulama çalışırken **ona ulaşabilir**. Bu sizin için sorunsa ortak bir
+  bilgisayarda çalıştırmayın.
+- Güvendiğiniz bir ağda başka bir cihazdan açmak için `AWSEARCH_HOST=0.0.0.0` yazın ve tarayıcıya girdiğiniz adı veya
+  adresi `AWSEARCH_ALLOWED_HOSTS` değerine ekleyin. O zaman ağdaki herkes uygulamayı kullanabilir.
+- Raporlarda başka sunuculardaki görseller yüklenmez, bağlantı olarak gösterilir. Çünkü görselin adresi dışarıya
+  metin taşıyabilir.
+
+**Bilgisayarınızdan neler çıkar:**
+
+| Ne | Nereye |
+| --- | --- |
+| Sorunuzdan üretilen arama sorguları | Yukarıda sayılan akademik hizmetler. Web için DuckDuckGo, Brave, Mojeek, Startpage, Yahoo, Wikipedia ve Grokipedia gibi arama hizmetleri. Ayarladıysanız Tavily, Brave Search API, CORE veya SearXNG. |
+| Bulunan kaynakların DOI'leri | Crossref, OpenAlex ve Unpaywall |
+| Web sayfası ve PDF istekleri | Kaynakların siteleri. IP adresinizi görürler. |
+| Sorunuz, kaynaklardan alınan bölümler ve rapor | Seçtiğiniz model ve ikinci görüş için seçtiğiniz model. Bilgisayarınızdaki Ollama ile bunlar dışarı çıkmaz. |
+| Depo aramaları | GitHub |
+| Yerel modellerin indirilmesi | Hugging Face |
+| Yeni sürüm kontrolü | GitHub, yalnızca düğmeye bastığınızda |
+| Fiyat listesinin indirilmesi (sizinle ilgili veri içermez) | GitHub. API anahtarı, kendi sunucunuz veya Ollama kullanıldığında LiteLLM kitaplığı yapar. `.env` içindeki `LITELLM_LOCAL_MODEL_COST_MAP=True` bunu kapatır. |
+
+## Docker
+
+Claude Code, Codex ve OpenCode Docker'da çalışmaz. Ollama, kendi sunucunuz veya bir API anahtarı kullanın. Docker ile
+Compose 2.24 veya üstü gerekir.
+
+**Hazır imaj.** [`docker-compose.user.yml`](docker-compose.user.yml) dosyasını boş bir klasöre koyun, gerekiyorsa
+yanına bir `.env` ekleyin:
+
+```bash
 docker compose -f docker-compose.user.yml up -d
 ```
 
-**http://localhost:8787** adresini açın. Yeni bir sürüm çıktığında Watchtower onu çeker ve uygulamayı
-kendiliğinden yeniden başlatır — verileriniz (`aws-data` volume) ve `.env`'iniz hiç ellenmez, veritabanı
-açılışta kendini günceller. Saatlik kontrolü beklemeden hemen güncellemek için:
-`docker compose -f docker-compose.user.yml pull && docker compose -f docker-compose.user.yml up -d`.
+Sonra <http://localhost:8787> adresini açın. İki etiket var:
 
----
+- `latest`: yayımlanmış en yeni sürüm. Dosya bunu kullanır.
+- `edge`: `main` dalının güncel hâli.
 
-## 4. Yapılandırma
+> **Not (Aralık 2026):** Bu etiketlerle henüz sürüm yayımlanmadı. Yayımlanana kadar `latest`, burada anlatılanların
+> çoğunu içermeyen eski bir imajdır; `edge` ise `main` dalının bir sonraki derlemesiyle oluşur. O zamana kadar imajı
+> aşağıdaki gibi kendiniz derleyin.
 
-`.env` dosyası **tamamen opsiyoneldir** — Advanced Web Search sıfır anahtarla çalışır.
-`.env.example`'ı `.env` olarak kopyalayın ve yalnızca istediğinizi ayarlayın:
+**Güncellemek için:**
 
-| Anahtar | Amaç |
-| --- | --- |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `GROQ_API_KEY` / `DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` | LLM'i otomatik yükselt (öncelik: Anthropic > OpenAI > Gemini > Groq > DeepSeek > OpenRouter). |
-| `AWSEARCH_OLLAMA_BASE_URL` | Özel Ollama uç noktası (varsayılan `http://localhost:11434`). |
-| `AWSEARCH_LOCAL_MODEL` | RAM'e göre otomatik seçim yerine belirli bir yerel modeli zorla. |
-| `TAVILY_API_KEY` / `BRAVE_API_KEY` | Opsiyonel yönetilen / bağımsız web araması. |
-| `AWSEARCH_SEARXNG_URL` | Opsiyonel kendi-barındırdığınız SearXNG örneği. |
-| `OPENALEX_API_KEY` / `SEMANTIC_SCHOLAR_API_KEY` / `CORE_API_KEY` | Daha yüksek akademik limitler + ek sıralama sinyalleri + açık erişim tam metin. |
-| `AWSEARCH_CONTACT_EMAIL` | Crossref / Unpaywall / OpenAlex için kibar-havuz e-postası. |
-| `AWSEARCH_HOST` / `AWSEARCH_PORT` / `AWSEARCH_DATA_DIR` / `AWSEARCH_LOG_LEVEL` | Sunucu + depolama geçersiz kılmaları. |
-| `AWSEARCH_ALLOWED_HOSTS` | Uygulamanın `localhost` dışında açılabileceği adlar/IP'ler, virgülle ayrılmış (yerel ağ veya ters proxy). Diğer adresler 403 alır. Uygulamada giriş yoktur; dışarı açarken dikkatli olun. |
-
-> ⚠️ **Gerçek `.env`'inizi asla commit etmeyin.** Zaten git-ignore'ludur. Bir anahtar sızarsa
-> derhal değiştirin (rotate).
-
----
-
-## 5. Mimari referansı
-
-| Katman | Yığın |
-| --- | --- |
-| Frontend | React 19, Vite, Tailwind, `@xyflow/react`, react-markdown + KaTeX |
-| API | FastAPI + `sse-starlette` (`/api` altında JSON, SSE iz akışı) |
-| Orkestrasyon | LangGraph (çok-düğümlü ajan grafiği, SQLite checkpointer, HITL interrupt) |
-| LLM | LiteLLM — yerel Ollama ile bulut sağlayıcılar arasında hibrit yönlendirme |
-| Embedding / yeniden sıralama | `fastembed` ONNX: `multilingual-e5-large` embedding + `jina-reranker-v2` (çok dilli) |
-| Depolama / arama | SQLite + `sqlite-vec` + FTS5, RRF ile birleştirilmiş |
-
-**Kaynak-puanlama formülü** (ağırlıklar toplamı 1 olacak şekilde normalize edilir):
-
-```
-final_score = 0.40·ilgililik + 0.15·otorite + 0.15·güncellik
-            + 0.15·atıf_etkisi + 0.15·kanıt
+```bash
+docker compose -f docker-compose.user.yml pull
+docker compose -f docker-compose.user.yml up -d
 ```
 
-Bir kaynak `final_score ≥ keep_threshold` olduğunda tutulur (varsayılan `0.45`); ağırlıklar ve
-eşik Ayarlar'dan değiştirilebilir.
+Güncellemeler artık otomatik değil. Dosyanızda hâlâ `watchtower` hizmeti varsa dosyayı güncel olanla değiştirin ve bir
+kez `docker compose -f docker-compose.user.yml up -d --remove-orphans` çalıştırın. Bu komut eski konteyneri kaldırır.
 
----
+**Kendiniz derleyin** (bu deponun bir kopyasında):
 
-## 6. Lisans
+```bash
+docker compose up --build -d
+```
 
-[MIT](LICENSE) © Advanced Web Search katkıda bulunanları.
+Verileriniz `aws-data` biriminde durur; güncellemelerde ve `docker compose down` sonrasında korunur. `down` komutuna `-v`
+eklerseniz silinir.
+
+**Ollama.** Konteyner Ollama'yı bilgisayarınızda, `http://host.docker.internal:11434` adresinde arar. Linux'ta Ollama
+varsayılan olarak yalnızca yerel bağlantıları kabul eder; bu yüzden Docker ağını da dinlemesini sağlamanız gerekebilir
+(`OLLAMA_HOST`). Ya da bu deponun bir kopyasında Ollama'yı da konteynerde çalıştırın:
+
+```bash
+echo "AWSEARCH_OLLAMA_BASE_URL=http://ollama:11434" >> .env
+docker compose --profile ollama up --build -d
+docker compose exec ollama ollama pull qwen3:8b
+```
+
+Port yalnızca kendi bilgisayarınıza açıktır. Bunun nasıl değiştirileceği compose dosyasında yazar.
+
+## Lisanslar
+
+Uygulama [MIT lisanslıdır](LICENSE).
+
+**Varsayılan sıralama modeli yalnızca ticari olmayan kullanım içindir.** `jina-reranker-v2-base-multilingual`,
+CC-BY-NC-4.0 lisanslıdır. Ticari kullanım için Jina AI'dan lisans alın ya da **ilk araştırmadan önce** `.env` dosyasında
+başka bir model seçin:
+
+```bash
+AWSEARCH_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+```
+
+Bu model çok dillidir, Apache 2.0 lisanslıdır ve yaklaşık 2,3 GB'tır. Bu uygulamayla denenmedi; puanlar farklı çıkabilir.
+Seçtiğiniz model yüklenemezse uygulama varsayılana dönebilir. Emin olmak için veri klasöründeki `models_cache` klasörüne
+bakın: adında `jina` geçen bir klasör olmamalıdır.
+
+Embedding modeli `multilingual-e5-large` MIT lisanslıdır.
+
+## Geliştirme
+
+```bash
+./setup.sh                                      # bir kez
+uv run --locked --extra dev pytest -q           # backend testleri: ağ ve model kullanmaz
+uv run --locked --extra dev ruff check .        # kod denetimi
+.venv/bin/python scripts/dev.py                 # değişince kendini yenileyen backend ve arayüz, http://localhost:5173
+python scripts/smoke_test.py ./start.sh         # kurulu uygulamayı başlatır, yanıt verdiğine bakar
+```
+
+`frontend/` klasöründe, [pnpm](https://pnpm.io) ile:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run test
+pnpm run check:i18n                             # her metnin Türkçesi ve İngilizcesi var mı
+pnpm run build
+pnpm exec playwright install chromium           # bir kez, sonraki satır için
+pnpm run e2e                                    # sahte backend ile tarayıcı testi, önce derleme gerekir
+```
+
+| Klasör | İçerik |
+| --- | --- |
+| `backend/advanced_web_search/api` | HTTP API (FastAPI), istek denetimi, olay akışı |
+| `…/graph` | Araştırma adımları (LangGraph), arka planda çalışma, depo keşfi |
+| `…/llm` | Model sağlayıcıları; `agent_cli` Claude Code, Codex ve OpenCode'u çalıştırır |
+| `…/sources`, `…/github` | Arama hizmetleri, tam metinler, geri çekilme sorgusu, GitHub |
+| `…/retrieval`, `…/embeddings`, `…/scoring` | Yerel arama, yerel modeller, kaynak puanları |
+| `…/db` | SQLite şeması, geçişler ve sorgular |
+| `frontend/src` | Web sayfası (React, Vite, Tailwind); metinler `lib/i18n` içinde |
+| `tests`, `frontend/e2e` | Backend testleri, tarayıcı testi |
+
+API belgeleri, uygulama açıkken `/docs` adresindedir. Değişiklikler [CHANGELOG](CHANGELOG.md) dosyasında (İngilizce).
