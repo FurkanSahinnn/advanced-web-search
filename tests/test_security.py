@@ -7,8 +7,10 @@ started here.
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import gzip
+import hashlib
 import re
 import socket
 import ssl
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
 
 from advanced_web_search.api import main as api_main
 from advanced_web_search.api.security import (
@@ -624,3 +627,13 @@ async def test_an_ordinary_compressed_page_is_read(dns, web):
     web.handler = lambda request: httpx.Response(
         200, headers={"content-encoding": "GZIP"}, content=gzip.compress(b"hello"))
     assert await fetch_text("http://example.com/") == "hello"
+
+
+def test_the_print_page_may_run_its_own_script_only(fresh_env):
+    with TestClient(api_main.create_app()) as client:
+        page = client.get("/api/runs/1/export?format=html&print=true")
+    (script,) = re.findall(r"<script>(.*?)</script>", page.text, re.S)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    policy = page.headers["content-security-policy"]
+    assert f"script-src 'sha256-{digest}';" in policy and "default-src 'none'" in policy
+    assert "print()" in script
