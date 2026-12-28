@@ -13,7 +13,7 @@ import re
 from datetime import date
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..config import AGENT_ROLES, CLOUD_DEFAULTS
 from ..llm.model_ids import CLI_PROVIDERS, is_cli, parse_cli
@@ -108,6 +108,24 @@ class ResearchScope(BaseModel):
         return self
 
 
+def _check_model_id(value: Optional[str]) -> Optional[str]:
+    value = (value or "").strip() or None
+    if value and ("/" not in value or (is_cli(value) and parse_cli(value) is None)):
+        raise ValueError(f"{value!r} is not a full model id")
+    return value
+
+
+class SecondOpinionOptions(BaseModel):
+    """Have another model judge the claims again. Without a ``model`` a usable one of
+    another vendor than the writer is chosen when it is needed."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    model: Optional[str] = Field(default=None, max_length=200)
+
+    _check = field_validator("model")(_check_model_id)
+
+
 class RunOptions(BaseModel):
     """Settings of one run. What is absent comes from the saved settings."""
     report_languages: Optional[list[str]] = None  # report output langs (menu: auto + supported)
@@ -126,7 +144,7 @@ class RunOptions(BaseModel):
     bilingual: Optional[bool] = None
     scope: Optional[ResearchScope] = None
     active_llm: Optional["ActiveLLM"] = None      # use another backend for this run only
-    second_opinion: Optional["ActiveLLM"] = None  # the backend that checks the claims
+    second_opinion: Optional["SecondOpinionOptions"] = None
 
     @field_validator("weights")
     @classmethod
@@ -135,13 +153,6 @@ class RunOptions(BaseModel):
             parts = list(value.model_dump().values())
             if not all(0 <= w < float("inf") for w in parts) or not sum(parts):
                 raise ValueError("weights must be zero or more, and not all zero")
-        return value
-
-    @field_validator("second_opinion")
-    @classmethod
-    def _check_second_opinion(cls, value: Optional["ActiveLLM"]) -> Optional["ActiveLLM"]:
-        if value is not None and value.kind == "auto":
-            raise ValueError("a second opinion needs an explicit model provider")
         return value
 
 
@@ -242,7 +253,7 @@ class ReportQuality(BaseModel):
       groundedness        share of claims their cited sources entail
       citation_precision  kept sources actually cited / kept sources
       citation_coverage   claims carrying >=1 citation / claims
-      answer_relevance    cosine(report, root question)
+      answer_relevance    cosine(report, root question), null when not measured
       source_diversity    unique domains / kept sources
       reranker_degraded   the relevance ranking collapsed to source order
       embeddings_degraded answer_relevance couldn't be computed (no embedder)
@@ -251,11 +262,17 @@ class ReportQuality(BaseModel):
     groundedness: float = 0.0
     citation_precision: float = 0.0
     citation_coverage: float = 0.0
-    answer_relevance: float = 0.0
+    answer_relevance: Optional[float] = None
     source_diversity: float = 0.0
     reranker_degraded: bool = False
     embeddings_degraded: bool = False
     overall: float = 0.0
+
+    @model_validator(mode="after")
+    def _not_measured(self) -> "ReportQuality":
+        if self.embeddings_degraded:
+            self.answer_relevance = None  # stored as 0 by earlier versions
+        return self
 
 
 class ReportOut(BaseModel):
