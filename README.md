@@ -32,7 +32,7 @@ Keep these limits in mind:
 - **The check can be wrong.** A language model does it, and it can misread a source. The quality score is
   the app's own measurement, not proof that a report is right.
 - **A citation's colour belongs to the source.** If one source is cited several times, every mark shows
-  its most serious result. "Claims supported" at the top also counts partly supported ones.
+  its most serious result. The line at the top counts partly supported claims separately.
 - **Of most paywalled articles only the abstract is read.**
 - **A source's score says how well it suits the question**, not whether it is right.
 
@@ -329,16 +329,15 @@ The app is under the [MIT licence](LICENSE).
 
 **The default ranking model is for non-commercial use only.** `jina-reranker-v2-base-multilingual` is
 licensed under CC-BY-NC-4.0. For commercial use, get a licence from Jina AI or choose another model in
-`.env` **before the first run**:
+`.env`, best before the first run:
 
 ```bash
 AWSEARCH_RERANK_MODEL=BAAI/bge-reranker-v2-m3
 ```
 
 This one is multilingual, licensed under Apache 2.0 and about 2.3 GB. It has not been tested with this
-app, and scores may turn out differently. If a chosen model cannot be loaded, the app may fall back to the
-default one. To be sure, look into `models_cache` in the data folder: it should have no folder with `jina`
-in its name.
+app, and scores may turn out differently. If it cannot be loaded, the app tries smaller models with free
+licences, never the default one.
 
 The embedding model, `multilingual-e5-large`, is under the MIT licence.
 

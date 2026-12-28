@@ -138,3 +138,13 @@ def test_ollama_is_asked_for_a_context_that_fits_the_evidence():
     params = provider._request_params("ollama_chat/qwen3:4b", temperature=0.2, max_tokens=None)
     assert params["num_ctx"] == LOCAL_CONTEXT_TOKENS > LOCAL_TEXT_CHARS / 3 + 5000
     assert "num_ctx" not in provider._request_params("openai/x", temperature=0.2, max_tokens=None)
+
+
+def test_a_chosen_reranker_never_gives_way_to_the_non_commercial_one(monkeypatch):
+    settings = reranker.get_settings()
+    assert "jina" in reranker._candidate_models()[0]  # the default, unless one is chosen
+    monkeypatch.setattr(settings, "rerank_model", "BAAI/bge-reranker-v2-m3")
+    monkeypatch.setattr(reranker, "get_settings", lambda: settings)
+    names = reranker._candidate_models()
+    assert names[0] == "BAAI/bge-reranker-v2-m3" and len(names) > 1
+    assert not [n for n in names if "jina" in n]

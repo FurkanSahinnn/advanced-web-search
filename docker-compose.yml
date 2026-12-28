@@ -37,7 +37,7 @@ services:
       # (already works on Docker Desktop for Windows/macOS).
       - "host.docker.internal:host-gateway"
     volumes:
-      # Persist the SQLite db, embedding-model cache (~hundreds of MB, downloaded
+      # Persist the SQLite db, embedding-model cache (~3.4 GB, downloaded
       # on first run) and HTTP cache so they survive container recreation.
       - aws-data:/data
     restart: unless-stopped

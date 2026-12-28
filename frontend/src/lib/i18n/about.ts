@@ -5,7 +5,7 @@ export const about = messages({
   tr: {
     "about.title": "Nasıl çalışır",
     "about.intro":
-      "Bir soru sorduğunuzda uygulama onu alt sorulara böler, akademik dizinlerde ve web'de arar, bulduklarını puanlar ve yalnızca bu kaynaklara dayanan bir rapor yazar. Sonra her atıfı kaynağının metniyle karşılaştırır.",
+      "Bir soru sorduğunuzda uygulama onu alt sorulara böler, akademik dizinlerde ve web'de arar, bulduklarını puanlar ve yalnızca bu kaynaklara dayanan bir rapor yazar. Sonra atıflı iddiaları kaynakların metniyle karşılaştırır. Atıfsız cümleler denetlenmez.",
     "about.steps": "Adımlar",
     "about.diagram":
       "Adımların sırası: planlama, kaynak arama, puanlama, eksik kontrolü, rapor yazımı, atıf kontrolü. Eksik kalırsa aramaya, atıflar tutmazsa yazıma dönülür.",
@@ -46,7 +46,7 @@ export const about = messages({
   en: {
     "about.title": "How it works",
     "about.intro":
-      "When you ask a question, the app breaks it into sub-questions, searches academic indexes and the web, scores what it finds and writes a report from those sources only. Then it compares every citation with the text of its source.",
+      "When you ask a question, the app breaks it into sub-questions, searches academic indexes and the web, scores what it finds and writes a report from those sources only. Then it compares the cited claims with the text of their sources. Sentences without a citation are not checked.",
     "about.steps": "The steps",
     "about.diagram":
       "Order of the steps: planning, finding sources, scoring, gap check, writing the report, citation check. It goes back to searching if something is missing, and back to writing if the citations do not hold.",

@@ -27,7 +27,7 @@ Usage: ./setup.sh [options]
                      conda  a conda environment
   --python X.Y       Python version for a new environment.
   --conda-env NAME   conda environment name (default: advanced-web-search).
-  --models           Also download the embedding + reranker models (~2-3 GB).
+  --models           Also download the embedding + reranker models (~3.4 GB).
   --no-ui            Do not build the web UI.
   -h, --help         Show this help.
 EOF
@@ -249,7 +249,7 @@ else
 fi
 
 # --- Optional: pre-download the models ----------------------------------------
-if [ "$MODELS" -eq 1 ] || confirm "Download the embedding + reranker models now (~2-3 GB)?"; then
+if [ "$MODELS" -eq 1 ] || confirm "Download the embedding + reranker models now (~3.4 GB)?"; then
     echo "==> Downloading models (this can take a while)..."
     "$PY" -c "from advanced_web_search.embeddings import embedder, reranker; embedder.warm_up(); reranker.warm_up()" ||
         warn "model download failed. They download on the first run instead."

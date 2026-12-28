@@ -32,7 +32,7 @@ sağlayıcısını seçebilirsiniz. Uygulamada hesap açılmaz, kullanım verisi
 - **Kontrol yanılabilir.** Bunu bir dil modeli yapar ve kaynağı yanlış okuyabilir. Kalite puanı uygulamanın kendi
   ölçümüdür, raporun doğru olduğunu kanıtlamaz.
 - **Atıfın rengi kaynağa aittir.** Aynı kaynağa birkaç kez atıf yapıldıysa bütün işaretler o kaynağın en sorunlu
-  sonucunu gösterir. Üstteki "iddia destekli" sayısına kısmen desteklenenler de dahildir.
+  sonucunu gösterir. Üstteki satır, kısmen desteklenenleri ayrıca sayar.
 - **Ücretli makalelerin çoğunda yalnızca özet okunur.**
 - **Kaynağın puanı, soruya ne kadar uygun olduğunu gösterir**, doğru olup olmadığını değil.
 
@@ -323,16 +323,15 @@ Port yalnızca kendi bilgisayarınıza açıktır. Bunun nasıl değiştirilece�
 Uygulama [MIT lisanslıdır](LICENSE).
 
 **Varsayılan sıralama modeli yalnızca ticari olmayan kullanım içindir.** `jina-reranker-v2-base-multilingual`,
-CC-BY-NC-4.0 lisanslıdır. Ticari kullanım için Jina AI'dan lisans alın ya da **ilk araştırmadan önce** `.env` dosyasında
-başka bir model seçin:
+CC-BY-NC-4.0 lisanslıdır. Ticari kullanım için Jina AI'dan lisans alın ya da `.env` dosyasında başka bir model
+seçin; bunu ilk araştırmadan önce yapmanız en iyisidir:
 
 ```bash
 AWSEARCH_RERANK_MODEL=BAAI/bge-reranker-v2-m3
 ```
 
 Bu model çok dillidir, Apache 2.0 lisanslıdır ve yaklaşık 2,3 GB'tır. Bu uygulamayla denenmedi; puanlar farklı çıkabilir.
-Seçtiğiniz model yüklenemezse uygulama varsayılana dönebilir. Emin olmak için veri klasöründeki `models_cache` klasörüne
-bakın: adında `jina` geçen bir klasör olmamalıdır.
+Yüklenemezse uygulama serbest lisanslı daha küçük modelleri dener, varsayılan modele hiçbir zaman dönmez.
 
 Embedding modeli `multilingual-e5-large` MIT lisanslıdır.
 

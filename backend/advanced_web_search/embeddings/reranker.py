@@ -27,8 +27,9 @@ log = logging.getLogger("advanced_web_search.reranker")
 
 # Fallback chain tried after the configured model. fastembed-supported,
 # multilingual-first then smaller English models.
+# The default model is missing on purpose: its licence is non-commercial, and somebody
+# who configured another one must not get it by accident.
 _FALLBACK_MODELS: list[str] = [
-    "jinaai/jina-reranker-v2-base-multilingual",
     "BAAI/bge-reranker-base",
     "Xenova/ms-marco-MiniLM-L-6-v2",
 ]

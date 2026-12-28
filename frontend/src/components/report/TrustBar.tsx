@@ -55,9 +55,10 @@ export function TrustBar({
   if (grounding)
     facts.push({
       key: "claims",
-      text: t("trust.claims", {
-        n: grounding.grounded,
+      text: t(grounding.partial > 0 ? "trust.claimsPartly" : "trust.claims", {
+        n: grounding.supported,
         total: grounding.graded,
+        partial: grounding.partial,
       }),
       warn: weak,
     });

@@ -92,7 +92,8 @@ export const common = messages({
 
     "trust.label": "Raporun güvenilirliği",
     "trust.quality": "{percent} kalite",
-    "trust.claims": "{n}/{total} iddia destekli",
+    "trust.claims": "{n}/{total} atıflı iddia destekli",
+    "trust.claimsPartly": "{n}/{total} atıflı iddia destekli, {partial} kısmen",
     "trust.conflict": "1 çelişki",
     "trust.conflicts": "{n} çelişki",
     "trust.disagree": "kaynaklar ayrışıyor",
@@ -222,7 +223,8 @@ export const common = messages({
 
     "trust.label": "How reliable the report is",
     "trust.quality": "{percent} quality",
-    "trust.claims": "{n}/{total} claims supported",
+    "trust.claims": "{n}/{total} cited claims supported",
+    "trust.claimsPartly": "{n}/{total} cited claims supported, {partial} partly",
     "trust.conflict": "1 conflict",
     "trust.conflicts": "{n} conflicts",
     "trust.disagree": "sources disagree in places",

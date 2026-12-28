@@ -143,7 +143,7 @@ export const report = messages({
     "source.sort.title": "By title",
     "source.table": "Show as table",
     "source.col.date": "Date",
-    "source.countCited": "{n}, {cited} cited",
+    "source.countCited": "{n} sources, {cited} cited",
     "source.noMatch": "No source matches these filters.",
     "source.noneFound": "This research found no sources.",
     "source.whyDropped": "Why dropped",

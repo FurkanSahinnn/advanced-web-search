@@ -27,7 +27,7 @@
   conda environment name (default: advanced-web-search).
 
 .PARAMETER Models
-  Also download the embedding + reranker models (~2-3 GB).
+  Also download the embedding + reranker models (~3.4 GB).
 
 .PARAMETER NoUi
   Do not build the web UI.
@@ -325,7 +325,7 @@ else {
 }
 
 # --- Optional: pre-download the models ----------------------------------------
-if ($Models -or (Confirm-No "Download the embedding + reranker models now (~2-3 GB)?")) {
+if ($Models -or (Confirm-No "Download the embedding + reranker models now (~3.4 GB)?")) {
     Write-Host "==> Downloading models (this can take a while)..."
     try {
         Invoke-Native "Model download" {

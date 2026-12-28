@@ -5,7 +5,7 @@ export const home = messages({
   tr: {
     "home.heroTitle": "Popülerlik değil, kanıt.",
     "home.heroSub":
-      "Bir soru sorun; akademik dizinlerde ve web'de aransın, kaynaklar puanlansın, sonuç her atıfı kaynağıyla karşılaştırılmış bir rapor olsun.",
+      "Bir soru sorun; akademik dizinlerde ve web'de aransın, kaynaklar puanlansın, sonuç, atıfları kaynaklarla karşılaştırılmış bir rapor olsun.",
     "home.queryLabel": "Araştırma sorunuz",
     "home.queryPlaceholder":
       "Örn. GLP-1 ilaçlarının uzun vadeli kardiyovasküler etkileri nelerdir?",
@@ -83,7 +83,7 @@ export const home = messages({
   en: {
     "home.heroTitle": "Evidence, not popularity.",
     "home.heroSub":
-      "Ask a question. It is searched in academic indexes and on the web, the sources are scored, and you get a report in which every citation was compared with its source.",
+      "Ask a question. It is searched in academic indexes and on the web, the sources are scored, and you get a report whose citations are checked against the sources.",
     "home.queryLabel": "Your research question",
     "home.queryPlaceholder":
       "e.g. What are the long-term cardiovascular effects of GLP-1 drugs?",

@@ -59,19 +59,19 @@ export const settings = messages({
     "roles.defaultHint": "Kendine ait bir modeli olmayan her rol bunu kullanır.",
     "roles.presets": "Hazır dağılımlar",
     "roles.presetsHint":
-      "Seçtiğiniz programın modellerini işlerin ağırlığına göre dağıtır.",
+      "Seçtiğiniz programın modellerini işlerin ağırlığına göre dağıtır. OpenCode'da modelleri kendiniz seçersiniz.",
     "roles.presetCli": "Dağılımın programı",
     "roles.preset.same": "Hepsi aynı",
     "roles.preset.sameHint": "Her rol varsayılan modeli kullanır.",
     "roles.preset.balanced": "Dengeli",
     "roles.preset.balancedHint":
-      "Planlama hafif modelde, yazım ve doğrulama güçlü modelde.",
+      "Planlama hafif, doğrulama orta, rapor yazımı güçlü modelde.",
     "roles.preset.best": "En iyi",
     "roles.preset.bestHint":
-      "Her iş en güçlü modelde. Limitinizi en hızlı bu harcar.",
+      "Yazım ve doğrulama en güçlü, planlama orta modelde. Limitinizi en hızlı bu harcar.",
     "roles.preset.economical": "Ekonomik",
     "roles.preset.economicalHint":
-      "Her iş hafif modellerde. Limitiniz en uzun böyle dayanır.",
+      "Rapor yazımı orta, diğer işler hafif modelde. Limitiniz en uzun böyle dayanır.",
     "roles.customise": "Rol bazında özelleştir",
     "roles.overridden": "{n}/{total} özel",
     "roles.inherit": "Varsayılan ({model})",
@@ -158,19 +158,19 @@ export const settings = messages({
     "roles.defaultHint": "Used by every role without a model of its own.",
     "roles.presets": "Presets",
     "roles.presetsHint":
-      "Spreads the models of the chosen program by how demanding each job is.",
+      "Spreads the models of the chosen program by how demanding each job is. With OpenCode you choose the models yourself.",
     "roles.presetCli": "Program for the preset",
     "roles.preset.same": "Same for all",
     "roles.preset.sameHint": "Every role uses the default model.",
     "roles.preset.balanced": "Balanced",
     "roles.preset.balancedHint":
-      "Planning on a light model, writing and checking on a strong one.",
+      "Planning on a light model, checking on a middle one, the report on a strong one.",
     "roles.preset.best": "Best",
     "roles.preset.bestHint":
-      "Every job on the strongest model. Uses up your limits fastest.",
+      "Writing and checking on the strongest model, planning on a middle one. Uses up your limits fastest.",
     "roles.preset.economical": "Economical",
     "roles.preset.economicalHint":
-      "Every job on light models. Makes your limits last longest.",
+      "The report on a middle model, everything else on a light one. Makes your limits last longest.",
     "roles.customise": "Customise per role",
     "roles.overridden": "{n}/{total} customised",
     "roles.inherit": "Default ({model})",
