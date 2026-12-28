@@ -385,6 +385,7 @@ açılışta kendini günceller. Saatlik kontrolü beklemeden hemen güncellemek
 | `OPENALEX_API_KEY` / `SEMANTIC_SCHOLAR_API_KEY` / `CORE_API_KEY` | Daha yüksek akademik limitler + ek sıralama sinyalleri + açık erişim tam metin. |
 | `AWSEARCH_CONTACT_EMAIL` | Crossref / Unpaywall / OpenAlex için kibar-havuz e-postası. |
 | `AWSEARCH_HOST` / `AWSEARCH_PORT` / `AWSEARCH_DATA_DIR` / `AWSEARCH_LOG_LEVEL` | Sunucu + depolama geçersiz kılmaları. |
+| `AWSEARCH_ALLOWED_HOSTS` | Uygulamanın `localhost` dışında açılabileceği adlar/IP'ler, virgülle ayrılmış (yerel ağ veya ters proxy). Diğer adresler 403 alır. Uygulamada giriş yoktur; dışarı açarken dikkatli olun. |
 
 > ⚠️ **Gerçek `.env`'inizi asla commit etmeyin.** Zaten git-ignore'ludur. Bir anahtar sızarsa
 > derhal değiştirin (rotate).

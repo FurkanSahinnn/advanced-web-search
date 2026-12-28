@@ -392,6 +392,7 @@ A `.env` file is **completely optional** — Advanced Web Search runs with zero 
 | `AWSEARCH_CONTACT_EMAIL` | Polite-pool email for Crossref / Unpaywall / OpenAlex. |
 | `HF_TOKEN` | HuggingFace token — faster, rate-limit-free first-run download of the embedding + reranker models (~2.3 GB). The models are public, so this is optional; it only speeds up that one-time fetch. |
 | `AWSEARCH_HOST` / `AWSEARCH_PORT` / `AWSEARCH_DATA_DIR` / `AWSEARCH_LOG_LEVEL` | Server + storage overrides. |
+| `AWSEARCH_ALLOWED_HOSTS` | Comma-separated names/IPs the app may be opened under besides `localhost` (LAN or reverse proxy). Other hosts get a 403. The app has no login, so expose it with care. |
 
 > ⚠️ **Never commit your real `.env`.** It is already git-ignored. If a key ever leaks, rotate it.
 

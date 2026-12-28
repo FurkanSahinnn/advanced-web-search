@@ -7,6 +7,7 @@ web browser at the app URL once the server has had a moment to start.
 from __future__ import annotations
 
 import argparse
+import os
 import threading
 import webbrowser
 
@@ -59,6 +60,8 @@ def main() -> None:
     import uvicorn
 
     if args.reload:
+        # The reloader's child process builds the app itself, from the environment.
+        os.environ["AWSEARCH_HOST"] = args.host
         uvicorn.run(
             "advanced_web_search.api.main:app",
             host=args.host,
@@ -73,7 +76,7 @@ def main() -> None:
         from .api.main import create_app
 
         uvicorn.run(
-            create_app(),
+            create_app(bind_host=args.host),
             host=args.host,
             port=args.port,
             log_level=settings.log_level,
