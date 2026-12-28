@@ -74,6 +74,17 @@ export interface SourceOut {
   cited_by_count: number | null;
   is_oa: boolean;
   score: ScoreBreakdown | null;
+  // Absent from a backend that does not look for retractions.
+  integrity?: SourceIntegrity | null;
+}
+
+export type IntegrityStatus = "retracted" | "corrected" | "concern";
+
+// `status: null` means no notice was found, and only when `checked` is true.
+export interface SourceIntegrity {
+  status: IntegrityStatus | null;
+  notice_url: string | null;
+  checked: boolean;
 }
 
 export type CitationVerdict =
@@ -100,6 +111,26 @@ export interface ClaimOut {
   text: string;
   status: string; // supported | disputed | ...
   citations: CitationOut[];
+  // What other models said about the claim. Absent for older backends.
+  reviews?: ClaimReview[];
+}
+
+export interface ClaimReview {
+  model: string;
+  verdict: CitationVerdict;
+  rationale: string | null;
+  created_at?: string;
+}
+
+// A claim whose first or second verdict is "unverifiable" counts as checked but
+// neither as agreed nor as disagreed.
+export interface SecondOpinion {
+  model: string;
+  status: "running" | "done" | "error";
+  checked: number;
+  agreed: number;
+  disagreed: number;
+  error: string | null;
 }
 
 // Post-verification entailment breakdown: claims counted by their best citation
@@ -150,6 +181,7 @@ export interface ReportOut {
   // Reference-free quality scorecard (post-verification). Absent for older runs
   // or before the verifier has run.
   quality?: ReportQuality | null;
+  second_opinion?: SecondOpinion | null;
   created_at: string;
 }
 
@@ -469,7 +501,64 @@ export interface SettingsUpdate {
   custom_model?: string | null;
 }
 
+// ----- Endpoints an older backend does not have -----
+
+// GET /estimate
+export interface UsageEstimate {
+  calls_min: number;
+  calls_max: number;
+  tokens_min: number | null;
+  tokens_max: number | null;
+  basis: "history" | "preset";
+  runs_considered: number;
+}
+
+export interface EstimateQuery {
+  depth: SearchDepth;
+  languages: number;
+  secondOpinion: boolean;
+  runId?: number;
+}
+
+// GET /settings/mcp
+export interface McpClient {
+  id: CliId;
+  label: string;
+  command: string | null;
+  config_snippet: string | null;
+  config_path_hint: string | null;
+}
+
+export interface McpInfo {
+  available: boolean;
+  reason: string | null;
+  clients: McpClient[];
+  tools: { name: string; description: string }[];
+}
+
+// GET /version
+export interface VersionInfo {
+  current: string;
+}
+
+// POST /version/check
+export interface VersionCheck extends VersionInfo {
+  latest: string | null;
+  update_available: boolean;
+  url: string | null;
+  error: string | null;
+}
+
 // ----- Request bodies -----
+
+/** Where and when to look for sources; empty lists and nulls do not restrict. */
+export interface ResearchScope {
+  kinds: ("web" | "academic")[];
+  include_domains: string[];
+  exclude_domains: string[];
+  since: string | null; // YYYY-MM-DD
+  until: string | null;
+}
 
 export interface ProjectCreate {
   query: string;
@@ -479,6 +568,8 @@ export interface ProjectCreate {
   weights?: ScoreWeights;
   require_approval?: boolean;
   depth?: SearchDepth;
+  scope?: ResearchScope;
+  second_opinion?: { enabled: boolean; model: string | null };
 }
 
 export interface SubtopicEdit {

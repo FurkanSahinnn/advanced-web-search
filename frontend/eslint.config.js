@@ -39,6 +39,11 @@ export default defineConfig([
     },
   },
   {
+    // <dialog> handles the keyboard itself; the mouse handler is for its backdrop.
+    files: ["src/components/ui/dialog.tsx"],
+    rules: { "jsx-a11y/no-noninteractive-element-interactions": "off" },
+  },
+  {
     files: ["scripts/**", "e2e/**", "*.config.{js,ts}"],
     languageOptions: { globals: globals.node },
   },

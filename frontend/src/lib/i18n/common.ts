@@ -34,6 +34,7 @@ export const common = messages({
       "Sunucuya ulaşılamıyor. Uygulamanın hâlâ çalıştığından emin olun.",
     "common.loading": "Yükleniyor",
     "common.detail": "Ayrıntı: {text}",
+    "common.close": "Kapat",
 
     "status.queued": "Sırada",
     "status.running": "Çalışıyor",
@@ -103,6 +104,7 @@ export const common = messages({
       "The server cannot be reached. Check that the app is still running.",
     "common.loading": "Loading",
     "common.detail": "Details: {text}",
+    "common.close": "Close",
 
     "status.queued": "Queued",
     "status.running": "Running",

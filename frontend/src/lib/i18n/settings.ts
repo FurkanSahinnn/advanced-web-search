@@ -35,6 +35,7 @@ export const settings = messages({
     "settings.discard": "Vazgeç",
     "settings.saveChoice": "Seçimi kaydet",
     "settings.resetDefaults": "Varsayılanlara dön",
+    "settings.section.mcp": "MCP",
 
     "weights.relevance": "İlgi",
     "weights.authority": "Otorite",
@@ -91,6 +92,9 @@ export const settings = messages({
     "sources.on": "Açık",
     "sources.off": "Kapalı",
     "sources.needsKey": "Anahtar gerekli",
+    "sources.reranker": "Sıralama modelinin lisansı",
+    "sources.rerankerText":
+      "Kaynakları sıralayan varsayılan model (jina-reranker-v2-base-multilingual) CC-BY-NC-4.0 lisanslıdır, yani yalnızca ticari olmayan kullanım içindir. Ticari kullanım için Jina AI'dan lisans alın veya AWSEARCH_RERANK_MODEL ile başka bir model seçin.",
 
     "usage.intro":
       "Bu bilgisayardaki programların bildirdiği plan limitleri. Bu uygulama dışındaki kullanımınız da dahildir.",
@@ -130,6 +134,7 @@ export const settings = messages({
     "settings.discard": "Discard",
     "settings.saveChoice": "Save choice",
     "settings.resetDefaults": "Reset to defaults",
+    "settings.section.mcp": "MCP",
 
     "weights.relevance": "Relevance",
     "weights.authority": "Authority",
@@ -186,6 +191,9 @@ export const settings = messages({
     "sources.on": "On",
     "sources.off": "Off",
     "sources.needsKey": "Needs a key",
+    "sources.reranker": "Licence of the ranking model",
+    "sources.rerankerText":
+      "The default model that ranks sources (jina-reranker-v2-base-multilingual) is licensed under CC-BY-NC-4.0, which means non-commercial use only. For commercial use, get a licence from Jina AI or set another model with AWSEARCH_RERANK_MODEL.",
 
     "usage.intro":
       "Plan limits reported by the programs on this computer. They include what you use outside this app.",

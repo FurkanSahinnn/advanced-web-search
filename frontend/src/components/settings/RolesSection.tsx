@@ -8,9 +8,9 @@ import {
   effortLabel,
   findCliModel,
   formatCliModel,
+  modelGroups,
   modelProblem,
   parseCliModel,
-  providerLabel,
   ROLES,
 } from "../../lib/models";
 import {
@@ -220,58 +220,6 @@ function PresetCard({
   );
 }
 
-interface ModelOption {
-  value: string;
-  label: string;
-}
-
-/** Every model that can be named without typing, by provider. */
-function optionGroups(
-  settings: SettingsOut,
-  clis: CliProviderStatus[] | null,
-  defaultLabel: string,
-  customLabel: string,
-): { label: string; options: ModelOption[] }[] {
-  const groups = (clis ?? [])
-    .filter((c) => c.state === "ready" || c.state === "limit_reached")
-    .map((c) => ({
-      label: cliLabel(c.id),
-      options: [
-        {
-          value: formatCliModel({ cli: c.id, model: null, effort: null }),
-          label: defaultLabel,
-        },
-        ...c.models.map((m) => ({
-          value: formatCliModel({ cli: c.id, model: m.id, effort: null }),
-          label: m.label || m.id,
-        })),
-      ],
-    }));
-  if (settings.llm.ollama_models.length > 0)
-    groups.push({
-      label: "Ollama",
-      options: settings.llm.ollama_models.map((m) => ({
-        value: `ollama_chat/${m}`,
-        label: m,
-      })),
-    });
-  const { base_url, model } = settings.custom_endpoint;
-  if (base_url && model)
-    groups.push({
-      label: customLabel,
-      options: [{ value: `custom/${model}`, label: model }],
-    });
-  for (const p of settings.providers) {
-    const id = settings.cloud_defaults[p.name];
-    if (p.kind === "cloud" && p.available && id)
-      groups.push({
-        label: providerLabel(p.name),
-        options: [{ value: id, label: id.slice(p.name.length + 1) }],
-      });
-  }
-  return groups;
-}
-
 function RoleRow({
   role,
   value,
@@ -290,12 +238,7 @@ function RoleRow({
   const cli = value ? parseCliModel(value) : null;
   // The effort is a separate control; the model list is keyed without it.
   const base = cli ? formatCliModel({ ...cli, effort: null }) : value;
-  const groups = optionGroups(
-    settings,
-    clis,
-    t("model.cliDefaultOption"),
-    t("providers.custom"),
-  );
+  const groups = modelGroups(settings, clis, t);
   const listed = groups.some((g) => g.options.some((o) => o.value === base));
   const efforts = cli
     ? (findCliModel(
