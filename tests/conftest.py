@@ -24,6 +24,7 @@ import pytest
 # --- set the data dir BEFORE importing any advanced_web_search module ---------------------
 _SESSION_ROOT = Path(tempfile.mkdtemp(prefix="aws-tests-"))
 os.environ["AWSEARCH_DATA_DIR"] = str(_SESSION_ROOT / "boot")
+os.environ["AWSEARCH_ALLOWED_HOSTS"] = "testserver"  # the Host Starlette's TestClient sends
 # Make sure no real cloud provider key leaks into the run (forces local model
 # path, which we fully mock anyway via provider.chat_* patches).
 for _k in (
