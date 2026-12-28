@@ -4,6 +4,8 @@
 
 ### If you already use the app
 
+- **Copy your data folder before updating**, with the app stopped. The database is converted in place the first time
+  the new version starts, and an older version may not be able to read it afterwards.
 - **Run setup again after updating**: `./setup.sh` or `.\setup.ps1`. It now needs Node.js 20 or newer. The option to
   install into the system's own Python is gone; use `uv`, `venv` or `conda`.
 - **Your data stays where it is** if it is in `data/` of the repository folder. New installations use a per-user
@@ -40,6 +42,9 @@
 - Claims are checked in batches, so a run needs far fewer model calls.
 - A site that blocks the link check no longer counts as a dead link and no longer causes a rewrite.
 - When a model fails, you see why. Before, a run could look finished although every call had failed.
+- Claims are compared with the whole stored text of a source, not only with its beginning.
+- Exported web pages are no longer presented as journal articles (`@misc` in BibTeX, and likewise in RIS and CSL-JSON).
+  Sources that were kept but not cited are marked in the Markdown and HTML lists.
 - The language of a question is recognised more reliably, Turkish in particular.
 - Without the local models, sources are ranked by shared words, and a warning says so.
 

@@ -13,18 +13,6 @@ sağlayıcısını seçebilirsiniz. Uygulamada hesap açılmaz, kullanım verisi
 
 *Bütün görsellerde uydurma örnek veriler var. İçlerindeki çalışmalar, yerler ve kullanım limitleri gerçek değildir.*
 
-- [Ne yapar, ne yapmaz](#ne-yapar-ne-yapmaz)
-- [Kurulum ve başlatma](#kurulum-ve-başlatma)
-- [Claude, Codex veya OpenCode aboneliğinizi kullanın](#claude-codex-veya-opencode-aboneliğinizi-kullanın)
-- [Diğer modeller](#diğer-modeller)
-- [Özellikler](#özellikler)
-- [Kendi ajanınızdan kullanın (MCP)](#kendi-ajanınızdan-kullanın-mcp)
-- [Ayarlar ve veri klasörü](#ayarlar-ve-veri-klasörü)
-- [Güvenlik ve gizlilik](#güvenlik-ve-gizlilik)
-- [Docker](#docker)
-- [Lisanslar](#lisanslar)
-- [Geliştirme](#geliştirme)
-
 ## Ne yapar, ne yapmaz
 
 1. **Planlar.** Model, sorunuzu alt sorulara böler. Arama başlamadan önce planı düzenleyebilirsiniz.
@@ -39,8 +27,8 @@ sağlayıcısını seçebilirsiniz. Uygulamada hesap açılmaz, kullanım verisi
 
 Şu sınırları aklınızda tutun:
 
-- **Yalnızca atıflı iddialar kontrol edilir.** Atıfı olmayan cümleler kontrol edilmez. Bir araştırmadaki kontrol sayısı da
-  sınırlıdır: *Hızlı* derinlikte 20, *Standart*ta 30, *Derin*de 40, *Kapsamlı*da 60.
+- **Yalnızca atıflı iddialar kontrol edilir.** Atıflı iddiaların hepsi desteklense bile, atıfı olmayan bir giriş
+  cümlesi kaynakları abartabilir. Bir araştırmadaki kontrol sayısı da sınırlıdır: *Hızlı* derinlikte 20, *Standart*ta 30, *Derin*de 40, *Kapsamlı*da 60.
 - **Kontrol yanılabilir.** Bunu bir dil modeli yapar ve kaynağı yanlış okuyabilir. Kalite puanı uygulamanın kendi
   ölçümüdür, raporun doğru olduğunu kanıtlamaz.
 - **Atıfın rengi kaynağa aittir.** Aynı kaynağa birkaç kez atıf yapıldıysa bütün işaretler o kaynağın en sorunlu
@@ -89,8 +77,9 @@ adı `-Yes`, `-Method`, `-Models` biçimindedir.
 `./setup.sh --models` (Windows'ta `-Models`) çalıştırın. Modeller olmadan da uygulama çalışır, ama kaynakları
 ortak kelimelere göre arar ve sıralar; bu daha az isabetlidir. Böyle olduğunda bir uyarı gösterilir.
 
-**Güncellemek için** `git pull` çalıştırın, sonra kurulumu ve başlatmayı tekrarlayın. Kurulum yalnızca eskiyen
-bölümleri yeniler.
+**Güncellemek için** uygulamayı kapatın, [veri klasörünüzü](#ayarlar-ve-veri-klasörü) kopyalayın, `git pull`
+çalıştırın, sonra kurulumu ve başlatmayı tekrarlayın. Yeni sürüm veritabanını yerinde dönüştürür; eski bir sürüm onu
+sonradan okuyamayabilir. Kurulum yalnızca eskiyen bölümleri yeniler.
 
 ## Claude, Codex veya OpenCode aboneliğinizi kullanın
 
@@ -112,7 +101,7 @@ API anahtarı girmezsiniz.
 ![Ana sayfada program ve model seçimi](assets/screenshots/tr/home.png)
 
 Uygulamanın neleri bulduğunu görmek için `./start.sh doctor` (Windows: `.\start.ps1 doctor`) çalıştırın. Bu komut
-hiçbir modele istek göndermez.
+hiçbir modele istek göndermez. "Selected model: none yet" satırı, henüz model seçmediğiniz anlamına gelir.
 
 **Neyi harcar?** Her çağrı, planınızın limitinden ya da o sağlayıcıdaki hesabınızdan düşer. Uygulama başlamadan önce
 tahmini çağrı sayısını gösterir. Claude Code ve Codex'te, program bildiriyorsa kalan limitinizi de gösterir. Tek rapor
@@ -177,11 +166,11 @@ bildirir. Ollama'yı kendi ayarlarından kapatabilirsiniz.
 - **Birden fazla rapor dili.** Rapor Türkçe, İngilizce, İspanyolca, Fransızca, Almanca, Arapça, Rusça ve Çince
   yazılabilir; bir araştırmada en çok beş dil seçilir. Arayüz Türkçe ve İngilizcedir.
 - **Rapora sor.** Ek sorular yalnızca o araştırmanın kaynaklarından yanıtlanır.
-- **Dışa aktarma.** PDF (yazdırma penceresinden), Markdown, HTML, BibTeX, RIS ve CSL-JSON.
+- **Dışa aktarma.** PDF (yazdırma penceresinden), Markdown, HTML, BibTeX, RIS ve CSL-JSON. Web sayfaları dergi makalesi
+  olarak değil, web sayfası olarak aktarılır (BibTeX'te `@misc`). Markdown ve HTML'de, tutulan ama metinde atıf
+  yapılmayan kaynaklar işaretlenir.
 - **Depo keşfi.** Neye ihtiyacınız olduğunu yazın; uygulama GitHub depolarını bulur, puanlar ve açıklar. Token
   gerekmez, ama token olmadan GitHub limitleri düşüktür.
-
-Küçük ekranda da çalışır:
 
 <img src="assets/screenshots/tr/phone.png" alt="Dar ekranda bir rapor" width="300">
 
@@ -230,7 +219,8 @@ uygun olanı kullanır:
 2. eski bir sürümden kalan veritabanı varsa bu depodaki `data/`
 3. yukarıdaki kullanıcı klasörü
 
-Yedek almak için uygulamayı kapatın ve veri klasöründeki `lumina.db` dosyasını kopyalayın.
+Yedek almak için uygulamayı kapatın ve veri klasörünü kopyalayın. `models_cache` klasörünü atlayabilirsiniz; yoksa
+yeniden indirilir.
 
 | Değişken | İşlevi |
 | --- | --- |
@@ -295,9 +285,11 @@ Sonra <http://localhost:8787> adresini açın. İki etiket var:
 > çoğunu içermeyen eski bir imajdır; `edge` ise `main` dalının bir sonraki derlemesiyle oluşur. O zamana kadar imajı
 > aşağıdaki gibi kendiniz derleyin.
 
-**Güncellemek için:**
+**Güncellemek için** (yeni sürüm veritabanını yerinde dönüştürdüğünden önce verileriniz kopyalanır):
 
 ```bash
+docker compose -f docker-compose.user.yml stop
+docker compose -f docker-compose.user.yml cp app:/data ./data-backup
 docker compose -f docker-compose.user.yml pull
 docker compose -f docker-compose.user.yml up -d
 ```
@@ -366,15 +358,8 @@ pnpm exec playwright install chromium           # bir kez, sonraki satır için
 pnpm run e2e                                    # sahte backend ile tarayıcı testi, önce derleme gerekir
 ```
 
-| Klasör | İçerik |
-| --- | --- |
-| `backend/advanced_web_search/api` | HTTP API (FastAPI), istek denetimi, olay akışı |
-| `…/graph` | Araştırma adımları (LangGraph), arka planda çalışma, depo keşfi |
-| `…/llm` | Model sağlayıcıları; `agent_cli` Claude Code, Codex ve OpenCode'u çalıştırır |
-| `…/sources`, `…/github` | Arama hizmetleri, tam metinler, geri çekilme sorgusu, GitHub |
-| `…/retrieval`, `…/embeddings`, `…/scoring` | Yerel arama, yerel modeller, kaynak puanları |
-| `…/db` | SQLite şeması, geçişler ve sorgular |
-| `frontend/src` | Web sayfası (React, Vite, Tailwind); metinler `lib/i18n` içinde |
-| `tests`, `frontend/e2e` | Backend testleri, tarayıcı testi |
+Backend `backend/advanced_web_search` klasöründedir: `graph` araştırma adımlarını, `llm` model sağlayıcılarını
+(`llm/agent_cli` Claude Code, Codex ve OpenCode'u çalıştırır), `sources` arama hizmetlerini, `api` HTTP API'yi, `db` SQLite
+şemasını içerir. Web sayfası `frontend/src`, metinleri `frontend/src/lib/i18n` içindedir.
 
 API belgeleri, uygulama açıkken `/docs` adresindedir. Değişiklikler [CHANGELOG](CHANGELOG.md) dosyasında (İngilizce).

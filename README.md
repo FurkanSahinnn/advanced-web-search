@@ -13,18 +13,6 @@ API key. The app has no accounts and collects no usage data.
 
 *All pictures show made-up demo data. The studies, places and usage limits in them are fictional.*
 
-- [What it does, and what it does not](#what-it-does-and-what-it-does-not)
-- [Install and start](#install-and-start)
-- [Use your Claude, Codex or OpenCode subscription](#use-your-claude-codex-or-opencode-subscription)
-- [Other models](#other-models)
-- [Features](#features)
-- [Use it from your own agent (MCP)](#use-it-from-your-own-agent-mcp)
-- [Settings and data folder](#settings-and-data-folder)
-- [Security and privacy](#security-and-privacy)
-- [Docker](#docker)
-- [Licences](#licences)
-- [Development](#development)
-
 ## What it does, and what it does not
 
 1. **Plan.** The model splits your question into sub-questions. You can edit the plan before the search starts.
@@ -39,8 +27,8 @@ API key. The app has no accounts and collects no usage data.
 
 Keep these limits in mind:
 
-- **Only cited claims are checked.** A sentence without a citation is not checked. The number of checks
-  per run is limited too: 20 at depth *Quick*, 30 at *Standard*, 40 at *Deep*, 60 at *Exhaustive*.
+- **Only cited claims are checked.** An opening sentence without a citation can overstate the sources even
+  when every cited claim is supported. The number of checks per run is limited too: 20 at depth *Quick*, 30 at *Standard*, 40 at *Deep*, 60 at *Exhaustive*.
 - **The check can be wrong.** A language model does it, and it can misread a source. The quality score is
   the app's own measurement, not proof that a report is right.
 - **A citation's colour belongs to the source.** If one source is cited several times, every mark shows
@@ -48,7 +36,7 @@ Keep these limits in mind:
 - **Of most paywalled articles only the abstract is read.**
 - **A source's score says how well it suits the question**, not whether it is right.
 
-For an important decision, read the sources themselves.
+For an important decision, read the sources.
 
 ## Install and start
 
@@ -89,7 +77,9 @@ Windows they are called `-Yes`, `-Method`, `-Models` and so on.
 that in advance, run `./setup.sh --models` (Windows: `-Models`). Without them the app still works, but it
 searches and ranks by shared words, which is less accurate. A warning tells you when that happens.
 
-**To update**, run `git pull`, then setup and start again. Setup only redoes what is out of date.
+**To update**, stop the app, copy your [data folder](#settings-and-data-folder), run `git pull`, then setup
+and start again. A newer version converts the database in place, and an older one may not read it
+afterwards. Setup only redoes what is out of date.
 
 ## Use your Claude, Codex or OpenCode subscription
 
@@ -112,7 +102,7 @@ account. You enter no API key.
 ![Choosing the program and the model on the home page](assets/screenshots/en/home.png)
 
 To see what the app finds, run `./start.sh doctor` (Windows: `.\start.ps1 doctor`). It sends nothing to a
-model.
+model. "Selected model: none yet" means that you still have to choose one.
 
 **What it costs you.** Every call counts against the limits of your plan or your account with that
 provider. The app shows an estimate of the calls before a run and, for Claude Code and Codex, how much of
@@ -180,11 +170,11 @@ and tells you. You can turn Ollama off in its settings.
 - **Several report languages.** The report can be written in Turkish, English, Spanish, French, German, Arabic,
   Russian and Chinese, up to five in one run. The interface is in English and Turkish.
 - **Ask the report.** Follow-up questions are answered from the sources of that run only.
-- **Export.** PDF (through the print dialog), Markdown, HTML, BibTeX, RIS and CSL-JSON.
+- **Export.** PDF (through the print dialog), Markdown, HTML, BibTeX, RIS and CSL-JSON. Web pages are
+  exported as web pages, not as journal articles (`@misc` in BibTeX). In Markdown and HTML, sources that
+  were kept but not cited are marked.
 - **Repo discovery.** Describe what you need, and the app finds, scores and explains GitHub repositories.
   It works without a token, but GitHub's limits are then low.
-
-It also works on a small screen:
 
 <img src="assets/screenshots/en/phone.png" alt="A report on a narrow screen" width="300">
 
@@ -233,7 +223,8 @@ the first that applies:
 2. `data/` in this repository, if it already holds a database from an earlier version
 3. the per-user folder above
 
-To back up your work, stop the app and copy `lumina.db` from the data folder.
+To back up your work, stop the app and copy the data folder. You can leave out `models_cache`, which is
+downloaded again if it is missing.
 
 | Variable | Purpose |
 | --- | --- |
@@ -298,9 +289,11 @@ Then open <http://localhost:8787>. There are two tags:
 > an older build that lacks much of what is described here, and `edge` appears with the next build of `main`.
 > Build the image yourself (below) in the meantime.
 
-**To update:**
+**To update** (the first two commands stop the app and copy your data, because a new version converts the database in place):
 
 ```bash
+docker compose -f docker-compose.user.yml stop
+docker compose -f docker-compose.user.yml cp app:/data ./data-backup
 docker compose -f docker-compose.user.yml pull
 docker compose -f docker-compose.user.yml up -d
 ```
@@ -371,15 +364,8 @@ pnpm exec playwright install chromium           # once, for the next line
 pnpm run e2e                                    # browser test against a mock backend, needs the build
 ```
 
-| Folder | Contents |
-| --- | --- |
-| `backend/advanced_web_search/api` | HTTP API (FastAPI), request guard, event stream |
-| `…/graph` | The research steps (LangGraph), background runs, repo discovery |
-| `…/llm` | Model providers; `agent_cli` runs Claude Code, Codex and OpenCode |
-| `…/sources`, `…/github` | Search services, full texts, retraction lookup, GitHub |
-| `…/retrieval`, `…/embeddings`, `…/scoring` | Local search, local models, source scores |
-| `…/db` | SQLite schema, migrations and queries |
-| `frontend/src` | Web page (React, Vite, Tailwind); texts in `lib/i18n` |
-| `tests`, `frontend/e2e` | Backend tests, browser test |
+The backend is in `backend/advanced_web_search`: `graph` holds the research steps, `llm` the model providers
+(`llm/agent_cli` runs Claude Code, Codex and OpenCode), `sources` the search services, `api` the HTTP API and
+`db` the SQLite schema. The web page is in `frontend/src`, its texts in `frontend/src/lib/i18n`.
 
 The API is documented at `/docs` while the app runs. Changes are listed in the [changelog](CHANGELOG.md).
