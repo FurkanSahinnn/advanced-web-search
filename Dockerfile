@@ -7,7 +7,7 @@
 # directory layout is recreated here. The result is plain JS, so in a multi-arch
 # build this stage runs once, on the machine's own architecture.
 ###############################################################################
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS frontend
 
 WORKDIR /app/frontend
 
