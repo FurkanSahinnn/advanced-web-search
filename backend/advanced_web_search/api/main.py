@@ -26,6 +26,7 @@ from ..graph import builder, runner
 from ..graph.repo import runner as repo_runner
 from ..graph.run_manager import RunNotFoundError, RunStateError, manager
 from ..llm import agent_cli
+from ..llm.provider import role_overrides
 from ..utils import http
 from .routes_app import router as app_router
 from .routes_export import router as export_router
@@ -78,6 +79,9 @@ async def _lifespan(app: FastAPI):
     the database and the HTTP clients still work.
     """
     await asyncio.to_thread(database.init_db)
+    # Runs a one-time migration. Left to the first run, it would write from the event
+    # loop, which then waits for a checkpoint that only the event loop can commit.
+    await asyncio.to_thread(role_overrides)
     if manager.lock_data_dir():
         await runner.recover()
         await repo_runner.recover()
