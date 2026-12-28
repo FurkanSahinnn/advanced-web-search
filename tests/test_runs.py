@@ -731,3 +731,31 @@ async def test_stopping_a_run_that_stores_its_last_events(new_run, monkeypatch, 
     if action == "cancel":
         assert events[-1]["data"] == {"status": "cancelled"}
         assert repositories.last_event("run", run_id)["type"] == "run_finished"
+
+
+async def test_a_step_stopped_before_it_chose_the_next_one_runs_again(new_run, monkeypatch):
+    # langgraph stores the result of such a step together with the error that ended it.
+    run_id = new_run(depth="deep", max_research_rounds=2, gap_min_sources=99)
+    reached, real = asyncio.Event(), node["gap"].chat_json
+
+    async def _wait(*a, **kw):
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(node["gap"], "chat_json", _wait)
+    runner.start(run_id)
+    await reached.wait()
+    await manager.stop("run", run_id, "shutdown")
+    graph = await builder.get_compiled_graph()
+    snap = await graph.aget_state(
+        {"configurable": {"thread_id": repositories.get_run(run_id)["thread_id"]}})
+    assert [t.name for t in snap.tasks if t.error] == ["gap_analyzer"]
+    await graph.checkpointer.aput_writes(
+        snap.config, [("needs_more_research", False)], snap.tasks[0].id)
+
+    monkeypatch.setattr(node["gap"], "chat_json", real)
+    since = repositories.last_event("run", run_id)["seq"]
+    await runner.resume(run_id)
+    steps = [ev["node"] for ev in await collect(run_id, since) if ev["type"] == "node_started"]
+    assert steps[0] == "gap_analyzer" and steps[-1] == "finalizer"
+    assert repositories.get_report(run_id)["markdown"]

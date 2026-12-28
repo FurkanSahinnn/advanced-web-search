@@ -227,6 +227,11 @@ async def _advance(job: Job, run: dict, project: dict, meter: CostMeter) -> str:
             raise RuntimeError(f"the graph stopped before {', '.join(snap.next)}")
         else:  # it was interrupted; None means "continue from the checkpoint"
             inp = None
+            # A step that was stopped between its result and the choice of the next step
+            # has stored only the former. The graph would take it for finished and end.
+            if failed := [task.id for task in snap.tasks if task.error]:
+                await asyncio.to_thread(repositories.delete_task_writes, run["thread_id"], failed)
+                snap = await graph.aget_state(graph_cfg)
             # ``next`` lacks a step whose results are stored already: a crash came just
             # before the state after it was saved. The step is over, so its rows count.
             if snap.next:

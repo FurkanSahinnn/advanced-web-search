@@ -119,6 +119,13 @@ def _checkpoint_tables() -> list[str]:
     ).fetchall()]
 
 
+def delete_task_writes(thread_id: str, task_ids: list[str]) -> None:
+    """Forget what these steps of a checkpointed graph have stored, so that they run again."""
+    with tx() as c:
+        c.executemany("DELETE FROM writes WHERE thread_id=? AND task_id=?",
+                      [(thread_id, t) for t in task_ids])
+
+
 def delete_checkpoints(thread_ids: list[str]) -> None:
     """Drop the saved graph states of runs that will not continue."""
     tables = _checkpoint_tables() if thread_ids else []
