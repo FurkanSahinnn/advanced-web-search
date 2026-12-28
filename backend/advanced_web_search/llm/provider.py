@@ -218,6 +218,20 @@ def _cloud_model_id(provider: str, model: str | None) -> str:
     return model if model.startswith(f"{provider}/") else f"{provider}/{model}"
 
 
+# The backend one run uses instead of the saved selection (a run that was resumed
+# with another provider). Set inside the run's task by the runners.
+_RUN_LLM: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("aws_run_llm", default=None)
+
+
+def use_run_llm(active: Optional[dict]) -> None:
+    """Pin an ActiveLLM (as a dict) for this run; it then applies to every role."""
+    _RUN_LLM.set({**dict.fromkeys(("provider", "model", "effort")), **active} if active else None)
+
+
+def _active_llm() -> dict:
+    return _RUN_LLM.get() or vault.current_active_llm()
+
+
 def _default_model() -> str:
     """The base model for every role that has no override of its own.
 
@@ -225,7 +239,7 @@ def _default_model() -> str:
     vault, missing endpoint, ...): ``_preflight`` then explains what is wrong,
     instead of the run quietly continuing on a model the user did not choose.
     """
-    active = vault.current_active_llm()
+    active = _active_llm()
     kind, model = active["kind"], active["model"]
     if kind == "cli":
         try:
@@ -300,7 +314,7 @@ def role_overrides() -> dict[str, str]:
 
 def effective_model_map() -> dict[str, str]:
     base = _default_model()
-    overrides = role_overrides()
+    overrides = {} if _RUN_LLM.get() else role_overrides()
     return {role: overrides.get(role) or base for role in AGENT_ROLES}
 
 
@@ -382,7 +396,7 @@ def _preflight(model: str) -> None:
     elif _is_ollama(model) and not local_llm_enabled():
         # Reached only as the last resort of `auto`; an explicit choice of a local
         # model (pin or role override) is the user's own and is honoured.
-        explicit = vault.current_active_llm()["kind"] == "ollama" or model in role_overrides().values()
+        explicit = _active_llm()["kind"] == "ollama" or model in role_overrides().values()
         if not explicit:
             raise LLMError("unavailable", _no_model_message(), provider="ollama")
 
